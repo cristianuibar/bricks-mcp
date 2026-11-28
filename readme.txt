@@ -123,10 +123,14 @@ Fixes:
 * Unsplash import: retries and repairs no longer duplicate attachments, return a deleted attachment or a stale error, or lose the photographer credit. An unreadable unfinished import is refused before Unsplash is asked.
 * Updates: a release whose checksum is blocked shows on the Updates card instead of "up to date", and the Check Now notice shows its version.
 * CSS guard: moved element subtrees are checked for stored CSS.
+* CSS guard: plain-text SEO fields are checked after sanitizing, so copied markup in a title or description is no longer rejected.
+* Site diagnostics: the HTTPS warning now applies only to the request that ran diagnostics, not to every MCP request.
+* Unsplash import: a retry no longer uploads a second replacement when another import replaced the deleted attachment first.
 
 Development:
 * The local debug log is protected from HTTP access, and the tests for it were hardened.
 * Dependency updates: PHPCS, WPCS and PHPCSUtils (security advisories), WordPress stubs 7.1.2, actions/checkout 7.0.1.
+* The README 1.x upgrade table is fixed.
 * A contributor guide (`AGENTS.md`) was added and the README documents keeping GitHub "Latest" on the 1.5.x bridge.
 
 = 2.0.0 =
