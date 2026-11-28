@@ -335,6 +335,7 @@ final class CssGuardTest extends TestCase {
 			foreach ( [ 'title', 'description', 'ogTitle', 'ogDescription', 'twitterTitle', 'twitterDescription', 'focusKeyword' ] as $field ) {
 				foreach ( $markup as $html ) {
 					self::assertSame( 'executed', $ability->execute( [ 'postId' => 42, 'seo' => [ $field => $html ] ] ), "$field: $html" );
+					self::assertSame( 'executed', $ability->execute( [ 'postId' => 42, 'seo' => (object) [ $field => $html ] ] ), "object $field: $html" );
 				}
 			}
 		}

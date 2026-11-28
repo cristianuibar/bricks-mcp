@@ -152,15 +152,19 @@ final class CssGuard {
 	 * @return mixed
 	 */
 	private function with_sanitized_seo_text( mixed $input ): mixed {
-		if ( ! is_array( $input ) || ! is_array( $input['seo'] ?? null ) ) {
+		// The ability casts `seo` to an array, so an object holds the same fields.
+		$seo = is_array( $input ) ? $input['seo'] ?? null : null;
+		if ( ! is_array( $seo ) && ! $seo instanceof \stdClass ) {
 			return $input;
 		}
 
+		$seo = (array) $seo;
 		foreach ( Content::SEO_TEXT_FIELDS as $field ) {
-			if ( is_string( $input['seo'][ $field ] ?? null ) ) {
-				$input['seo'][ $field ] = sanitize_text_field( $input['seo'][ $field ] );
+			if ( is_string( $seo[ $field ] ?? null ) ) {
+				$seo[ $field ] = sanitize_text_field( $seo[ $field ] );
 			}
 		}
+		$input['seo'] = $seo;
 
 		return $input;
 	}
