@@ -652,6 +652,137 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * A target draft whose author changes while a retry waits on Unsplash, so the caller can no longer edit it, does not
+	 * get the attachment: here another editor completes the repair meanwhile and the retry receives {} (#427).
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_reuse_refuses_target_draft_whose_author_changed_meanwhile(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 15,
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_author' => 1,
+			]
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_parent' => 0,
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+				'_unsplash_photographer'        => 'Pat',
+			]
+		);
+		// An author edits only their own drafts, as map_meta_cap() decides from the post it loads.
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][15] = static fn(): bool => get_current_user_id() === (int) get_post( 15 )->post_author;
+		$GLOBALS['_bricks_mcp_test_get_posts_return']             = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_post_cache']                   = [];
+		$GLOBALS['_bricks_mcp_test_post_meta_cache']              = [];
+		$GLOBALS['_bricks_mcp_test_media_http_handler']           = static function (): array {
+			// Another request completes the credit and hands the draft to another author; this request caches both as before.
+			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_photographer_url'] = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
+			unset( $GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_attribution_pending'] );
+			$GLOBALS['_bricks_mcp_test_posts'][15]->post_author = 2;
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => '{}',
+			];
+		};
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute(
+			[
+				'photoId' => 'dup_99',
+				'postId'  => 15,
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_forbidden', $result->get_error_code() );
+		$this->assertSame( 403, $result->get_error_data()['status'] );
+		$this->assertSame( 0, $GLOBALS['_bricks_mcp_test_posts'][42]->post_parent );
+	}
+
+	/**
+	 * A new upload is not attached to a target draft whose author changed during the download either (#427).
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_upload_refuses_target_draft_whose_author_changed_meanwhile(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 15,
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+				'post_author' => 1,
+			]
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 88,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_parent' => 0,
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][15] = static fn(): bool => get_current_user_id() === (int) get_post( 15 )->post_author;
+		$GLOBALS['_bricks_mcp_test_post_cache']                   = [];
+		$image_url                                                = 'https://images.unsplash.com/photo-1234567890?fm=jpg';
+		$GLOBALS['_bricks_mcp_test_media_http_handler']           = static function ( string $url ) use ( $image_url ): array {
+			if ( $image_url === $url ) {
+				$GLOBALS['_bricks_mcp_test_posts'][15]->post_author = 2;
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'content-type' => 'image/jpeg' ],
+					'body'     => "\xFF\xD8\xFF\xE0fake-jpeg-payload",
+				];
+			}
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'photo_42',
+						'urls' => [ 'regular' => $image_url ],
+						'user' => [
+							'name'  => 'Alex Rivera',
+							'links' => [ 'html' => 'https://unsplash.com/@alexrivera' ],
+						],
+					]
+				),
+			];
+		};
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static fn(): array => [ 'id' => 88 ],
+			]
+		);
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute(
+			[
+				'photoId' => 'photo_42',
+				'postId'  => 15,
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_forbidden', $result->get_error_code() );
+		$this->assertSame( 0, $GLOBALS['_bricks_mcp_test_posts'][88]->post_parent );
+	}
+
+	/**
 	 * Unsplash user payloads with the photographer name both imports should report.
 	 *
 	 * @return array<string, array{0: array<string, mixed>, 1: string|null}>

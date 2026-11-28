@@ -1496,6 +1496,14 @@ final class Media implements Module {
 	 * @return true|\WP_Error
 	 */
 	private function attach_to_post( int $attachment_id, int $post_id ): bool|\WP_Error {
+		// The permission callback checked the post before the Unsplash request and the download, while its author or
+		// status may change meanwhile, so the check is repeated on the post read afresh.
+		clean_post_cache( $post_id );
+		$allowed = Access::edit_post( $post_id );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
+		}
+
 		$updated = wp_update_post(
 			[
 				'ID'          => $attachment_id,
