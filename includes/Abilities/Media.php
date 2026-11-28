@@ -297,7 +297,12 @@ final class Media implements Module {
 						? (int) ( $ancestor->post_parent ?? 0 )
 						: 0;
 				}
-				if ( $replaced && ( 'credited' === $state || ( 'legacy' === $state && ! current_user_can( 'edit_post', $existing_id ) ) ) ) {
+				if ( ! $replaced ) {
+					// A repair that finished during the request saved the credit, so the attachment is returned with that
+					// credit rather than an Unsplash failure or this response's name mixed into it.
+					$state = $this->unsplash_import_state( $existing_id );
+				}
+				if ( 'credited' === $state || ( $replaced && 'legacy' === $state && ! current_user_can( 'edit_post', $existing_id ) ) ) {
 					// An editor may have attached it to a post this caller cannot read, read afresh above, so its details are not shown then.
 					if ( ! current_user_can( 'edit_post', $existing_id ) && ! current_user_can( 'read_post', $existing_id ) ) {
 						return $this->unsplash_attachment_unreadable_error();
@@ -305,9 +310,6 @@ final class Media implements Module {
 
 					return $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 				}
-				// A repair that finished during the request saved the credit, so an Unsplash failure here no longer leaves
-				// the import unfinished and the attachment is returned with that credit.
-				$pending = $pending && '' === (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
 			}
 		}
 
@@ -377,10 +379,13 @@ final class Media implements Module {
 			}
 
 			// The attachment may already be in use, so a failure here keeps it for the next retry. A legacy attachment is
-			// returned as it is, since its credit is only a backfill.
+			// returned as it is, since its credit is only a backfill, unless another editor saved a credit URL since the
+			// check above: a name this call saved may now sit beside it, so the failure is reported.
 			$recorded = $this->record_unsplash_attribution( $existing_id, $attribution );
 			if ( is_wp_error( $recorded ) ) {
-				return $pending ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+				$credited = '' !== (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+
+				return $pending || $credited ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 			}
 
 			// After a marked failure the earlier call reported an error, so this call is the one that completed the import.

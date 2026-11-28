@@ -652,6 +652,109 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * Unfinished and legacy attachments a retry completes while another editor completes them too.
+	 *
+	 * @return array<string, array{0: array<string, string>}>
+	 */
+	public static function attachments_completed_concurrently(): array {
+		return [
+			'unfinished import' => [
+				[
+					'_unsplash_photo_id'            => 'dup_99',
+					'_unsplash_attribution_pending' => '1',
+				],
+			],
+			'legacy import'     => [
+				[
+					'_unsplash_photo_id' => 'dup_99',
+					'_wp_attached_file'  => '2024/05/photo-1506744038136-46273834b3fb.jpg',
+				],
+			],
+		];
+	}
+
+	/**
+	 * A retry whose credit URL does not persist, while another editor completes the credit, never reports success with
+	 * its own name beside that editor's URL (#426): a credit saved during the Unsplash request is returned as it is
+	 * without this retry's name written over it, and one saved after that makes the failed write an error.
+	 *
+	 * @param array<string, string> $meta Attachment meta before the retry.
+	 * @return void
+	 */
+	#[DataProvider( 'attachments_completed_concurrently' )]
+	public function test_import_unsplash_failed_credit_write_does_not_mix_concurrent_credit( array $meta ): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$other_url                         = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$complete = static function (): void {
+			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_photographer']     = 'Pat Lee';
+			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_photographer_url'] = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+			unset( $GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_attribution_pending'] );
+		};
+		$during_request = true;
+		$requested      = false;
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$during_request, &$requested, $complete ): array {
+			$requested = true;
+			if ( $during_request ) {
+				$complete();
+			}
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => [
+							'name'  => 'Pat',
+							'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+						],
+					]
+				),
+			];
+		};
+		// After the request, the other editor writes while this retry checks its edit access, after the fresh read.
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = static function () use ( &$during_request, &$requested, $complete ): bool {
+			if ( $requested && ! $during_request ) {
+				$requested = false;
+				$complete();
+			}
+
+			return true;
+		};
+		$add_attachment = static fn() => bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			$meta + [ '_unsplash_photographer' => 'Old Name' ]
+		);
+
+		$add_attachment();
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertTrue( $result['duplicate'] );
+		$this->assertSame( 'Pat Lee', $result['photographer'] );
+		$this->assertSame( $other_url, $result['photographerUrl'] );
+		$this->assertSame( 'Pat Lee', get_post_meta( 42, '_unsplash_photographer', true ) );
+
+		$during_request = false;
+		$requested      = false;
+		$add_attachment();
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$late = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertInstanceOf( \WP_Error::class, $late );
+		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $late->get_error_code() );
+		$this->assertSame( 42, $late->get_error_data()['attachmentId'] );
+	}
+
+	/**
 	 * A target draft whose author changes while a retry waits on Unsplash, so the caller can no longer edit it, does not
 	 * get the attachment: here another editor completes the repair meanwhile and the retry receives {} (#427).
 	 *
