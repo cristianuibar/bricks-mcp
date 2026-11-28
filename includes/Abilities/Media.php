@@ -386,12 +386,14 @@ final class Media implements Module {
 				$stored_url = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
 				if ( '' !== $stored_url && isset( $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] )
 					&& (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true ) === $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] ) {
-					// This call's name may have replaced the one saved with that URL, so the URL is dropped, while it is still
-					// that one, and the next retry saves a whole credit rather than accept the mixed one. An unfinished import
-					// is marked pending first, so it is not taken for a legacy one meanwhile.
+					// This call's name may have replaced the one saved with that URL, so both are dropped, each while it is still
+					// that value, and the next retry saves a whole credit rather than accept the mixed one. The name goes first,
+					// so neither a failed URL delete nor a retry without a name pairs it with that URL again. An unfinished
+					// import is marked pending first, so it is not taken for a legacy one meanwhile.
 					if ( $pending ) {
 						$this->write_unsplash_meta( $existing_id, [ self::UNSPLASH_PENDING_META_KEY => '1' ] );
 					}
+					delete_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, wp_slash( $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] ) );
 					delete_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, wp_slash( $stored_url ) );
 				}
 
