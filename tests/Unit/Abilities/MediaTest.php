@@ -676,7 +676,8 @@ final class MediaTest extends TestCase {
 	/**
 	 * A retry whose credit URL does not persist, while another editor completes the credit, never reports success with
 	 * its own name beside that editor's URL (#426): a credit saved during the Unsplash request is returned as it is
-	 * without this retry's name written over it, and one saved after that makes the failed write an error.
+	 * without this retry's name written over it, and one saved after that makes the failed write an error and leaves
+	 * the credit for the next retry to save whole.
 	 *
 	 * @param array<string, string> $meta Attachment meta before the retry.
 	 * @return void
@@ -752,6 +753,19 @@ final class MediaTest extends TestCase {
 		$this->assertInstanceOf( \WP_Error::class, $late );
 		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $late->get_error_code() );
 		$this->assertSame( 42, $late->get_error_data()['attachmentId'] );
+		// An unfinished import stays marked unfinished, so it is not returned uncredited as a legacy one meanwhile.
+		$this->assertSame( $meta['_unsplash_attribution_pending'] ?? '', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
+
+		// The next retry, whose writes persist, saves the whole credit from Unsplash rather than accept the mixed one.
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']  = false;
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = true;
+		$retried = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $retried );
+		$this->assertSame( 42, $retried['attachmentId'] );
+		$this->assertSame( 'Pat', $retried['photographer'] );
+		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', $retried['photographerUrl'] );
+		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', get_post_meta( 42, '_unsplash_photographer_url', true ) );
 	}
 
 	/**

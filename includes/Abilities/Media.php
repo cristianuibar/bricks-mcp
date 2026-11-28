@@ -383,9 +383,19 @@ final class Media implements Module {
 			// check above: a name this call saved may now sit beside it, so the failure is reported.
 			$recorded = $this->record_unsplash_attribution( $existing_id, $attribution );
 			if ( is_wp_error( $recorded ) ) {
-				$credited = '' !== (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+				$stored_url = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+				if ( '' !== $stored_url && isset( $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] )
+					&& (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true ) === $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] ) {
+					// This call's name may have replaced the one saved with that URL, so the URL is dropped, while it is still
+					// that one, and the next retry saves a whole credit rather than accept the mixed one. An unfinished import
+					// is marked pending first, so it is not taken for a legacy one meanwhile.
+					if ( $pending ) {
+						$this->write_unsplash_meta( $existing_id, [ self::UNSPLASH_PENDING_META_KEY => '1' ] );
+					}
+					delete_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, wp_slash( $stored_url ) );
+				}
 
-				return $pending || $credited ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+				return $pending || '' !== $stored_url ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 			}
 
 			// After a marked failure the earlier call reported an error, so this call is the one that completed the import.
