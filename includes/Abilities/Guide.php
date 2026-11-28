@@ -36,6 +36,12 @@ final class Guide implements Module {
 		'Page diagnostics'              => [ 'bricks-mcp/diagnose-page' ],
 	];
 
+	private const PROMPTS = [
+		'bricks-mcp/audit-page'    => [ 'Run the page audit', 'arguments `postId` and optional `focus`' ],
+		'bricks-mcp/build-section' => [ 'Build a section with the site\'s design system', 'arguments `page_id`, `description` and optional `position`' ],
+		'bricks-mcp/restyle-page'  => [ 'Restyle a page', 'arguments `page_id` and `style_changes`' ],
+	];
+
 	/**
 	 * Hook into the Bricks start-here text.
 	 *
@@ -147,21 +153,24 @@ final class Guide implements Module {
 	}
 
 	/**
-	 * Lines on how to reach the guide resource and the audit prompt.
+	 * Lines on how to reach the guide resource and the prompts.
 	 *
 	 * @return string[]
 	 */
 	private function reference_lines(): array {
 		$guide  = Options::is_ability_enabled( 'bricks-mcp/get-guide' );
-		$prompt = Options::is_ability_enabled( 'bricks-mcp/audit-page' );
+		$prompt = false;
 		$lines  = [];
 
 		if ( $guide ) {
 			$lines[] = 'Read the guide for the inputs and gotchas of each ability: MCP resource `' . self::URI . '`, or ability `bricks-mcp/get-guide`.';
 		}
 
-		if ( $prompt ) {
-			$lines[] = 'Run the page audit with MCP prompt `bricks-mcp-audit-page` (ability `bricks-mcp/audit-page`, arguments `postId` and optional `focus`).';
+		foreach ( self::PROMPTS as $name => [ $task, $arguments ] ) {
+			if ( Options::is_ability_enabled( $name ) ) {
+				$prompt  = true;
+				$lines[] = $task . ' with MCP prompt `' . str_replace( '/', '-', $name ) . '` (ability `' . $name . '`, ' . $arguments . ').';
+			}
 		}
 
 		if ( $guide || $prompt ) {

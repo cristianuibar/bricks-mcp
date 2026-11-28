@@ -15,14 +15,14 @@ Adds SEO, media, template and page-QA abilities to the AI abilities built into B
 
 Bricks Builder 2.5 ships about 185 built-in abilities that let an AI assistant read and edit pages, elements, global classes, templates, media and settings. The official MCP Adapter plugin serves WordPress abilities to AI clients such as Claude Desktop and Claude Code.
 
-Bricks MCP Extensions adds 16 abilities named `bricks-mcp/*` for what Bricks does not cover. It does not run its own MCP server. The adapter serves our abilities on the same endpoint as the Bricks abilities, so you connect your AI client once.
+Bricks MCP Extensions adds 18 abilities named `bricks-mcp/*` for what Bricks does not cover. It does not run its own MCP server. The adapter serves our abilities on the same endpoint as the Bricks abilities, so you connect your AI client once.
 
 = What it adds =
 
 * **SEO**: read and write titles, descriptions, noindex, canonical and Open Graph fields in Yoast SEO, Rank Math, SEOPress or Slim SEO, or in Bricks page settings when none is active.
 * **Post status**: publish, schedule, draft or privatise posts, pages and Bricks templates.
 * **Featured image and editor mode**: set the featured image, and switch a post between Bricks and the WordPress editor.
-* **Builder**: move elements, see which templates apply to a post, create and delete global class categories.
+* **Builder**: move elements, see which templates apply to a post, create and delete global class categories, and prompts that build a section or restyle a page with the site's design system.
 * **Media and fonts**: search and import Unsplash photos, list Adobe Fonts, update Bricks font-loading settings.
 * **Quality**: lint a page's element data, run a pre-publish audit prompt, read a guide to the abilities.
 
