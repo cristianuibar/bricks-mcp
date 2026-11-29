@@ -363,7 +363,7 @@ if ( ! function_exists( 'wp_delete_file' ) ) {
 
 if ( ! function_exists( 'sanitize_text_field' ) ) {
 	function sanitize_text_field( string $str ): string {
-		return trim( strip_tags( $str ) );
+		return apply_filters( 'sanitize_text_field', trim( strip_tags( $str ) ), $str );
 	}
 }
 
