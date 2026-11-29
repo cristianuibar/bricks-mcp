@@ -92,7 +92,8 @@ namespace BricksMCP\Abilities {
 		/**
 		 * Allow Media tests to simulate failed post meta writes without affecting other tests.
 		 * The fail flag is true for every key, or a list of the meta keys whose writes fail. A callable in
-		 * `_bricks_mcp_test_media_on_update_post_meta_fail` runs once when a write fails, as a concurrent request would.
+		 * `_bricks_mcp_test_media_on_update_post_meta_fail` runs once when a write fails, as a concurrent request would, and
+		 * a callable in `_bricks_mcp_test_media_before_update_post_meta`, keyed by meta key, runs once before that key's write.
 		 *
 		 * @param int    $post_id    Post ID.
 		 * @param string $key        Meta key.
@@ -101,6 +102,11 @@ namespace BricksMCP\Abilities {
 		 * @return int|bool
 		 */
 		function update_post_meta( int $post_id, string $key, mixed $value, mixed $prev_value = '' ): int|bool {
+			$before = $GLOBALS['_bricks_mcp_test_media_before_update_post_meta'][ $key ] ?? null;
+			if ( is_callable( $before ) ) {
+				unset( $GLOBALS['_bricks_mcp_test_media_before_update_post_meta'][ $key ] );
+				$before( $post_id, $key );
+			}
 			$fail = $GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] ?? false;
 			if ( true === $fail || ( is_array( $fail ) && in_array( $key, $fail, true ) ) ) {
 				$concurrent = $GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] ?? null;

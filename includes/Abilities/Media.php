@@ -378,23 +378,31 @@ final class Media implements Module {
 				);
 			}
 
+			// Another editor may have saved a whole credit since the checks above, so it is read afresh and returned as it is
+			// rather than written over, clearing a pending mark that editor left, and the name this call saves replaces only
+			// the one read here.
+			wp_cache_delete( $existing_id, 'post_meta' );
+			if ( '' !== (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) ) {
+				delete_post_meta( $existing_id, self::UNSPLASH_PENDING_META_KEY );
+
+				return $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+			}
+			$saved_name = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true );
+
 			// The attachment may already be in use, so a failure here keeps it for the next retry. A legacy attachment is
-			// returned as it is, since its credit is only a backfill, unless another editor saved a credit URL since the
-			// check above: a name this call saved may now sit beside it, so the failure is reported.
-			$recorded = $this->record_unsplash_attribution( $existing_id, $attribution );
+			// returned as it is, since its credit is only a backfill, unless another editor saved a credit URL meanwhile.
+			$recorded = $this->record_unsplash_attribution( $existing_id, $attribution, [ self::UNSPLASH_PHOTOGRAPHER_META_KEY => $saved_name ] );
 			if ( is_wp_error( $recorded ) ) {
 				$stored_url = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
-				if ( '' !== $stored_url && isset( $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] )
-					&& (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true ) === $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] ) {
-					// This call's name may have replaced the one saved with that URL, so both are dropped, each while it is still
-					// that value, and the next retry saves a whole credit rather than accept the mixed one. The name goes first,
-					// so neither a failed URL delete nor a retry without a name pairs it with that URL again. An unfinished
-					// import is marked pending first, so it is not taken for a legacy one meanwhile.
-					if ( $pending ) {
-						$this->write_unsplash_meta( $existing_id, [ self::UNSPLASH_PENDING_META_KEY => '1' ] );
+				$name       = $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] ?? $saved_name;
+				if ( '' !== $stored_url && $name !== $saved_name ) {
+					// That URL was saved after the name this call replaced, so that name is put back, while the stored one is
+					// still this call's, rather than leave this call's name beside the other editor's URL.
+					if ( '' === $saved_name ) {
+						delete_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, wp_slash( $name ) );
+					} else {
+						update_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, wp_slash( $saved_name ), $name );
 					}
-					delete_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, wp_slash( $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] ) );
-					delete_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, wp_slash( $stored_url ) );
 				}
 
 				return $pending || '' !== $stored_url ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
@@ -1207,12 +1215,14 @@ final class Media implements Module {
 	 *
 	 * @param int                  $attachment_id Attachment ID.
 	 * @param array<string,string> $meta          Meta values by key, in write order.
+	 * @param array<string,string> $replaces      Stored values by key that a write replaces only while it still holds them.
 	 * @return bool Whether every value was saved.
 	 */
-	private function write_unsplash_meta( int $attachment_id, array $meta ): bool {
+	private function write_unsplash_meta( int $attachment_id, array $meta, array $replaces = [] ): bool {
 		foreach ( $meta as $meta_key => $meta_value ) {
-			// Slashed because update_post_meta() unslashes, which would drop literal backslashes.
-			if ( false === update_post_meta( $attachment_id, $meta_key, wp_slash( $meta_value ) ) ) {
+			// Slashed because update_post_meta() unslashes, which would drop literal backslashes. The previous value is
+			// matched as stored, unslashed.
+			if ( false === update_post_meta( $attachment_id, $meta_key, wp_slash( $meta_value ), $replaces[ $meta_key ] ?? '' ) ) {
 				// A write that changed no row keeps the meta cache, which misses a value another request saved meanwhile.
 				wp_cache_delete( $attachment_id, 'post_meta' );
 			}
@@ -1231,10 +1241,11 @@ final class Media implements Module {
 	 *
 	 * @param int                  $attachment_id Attachment ID.
 	 * @param array<string,string> $attribution   Attribution meta values by key.
+	 * @param array<string,string> $replaces      Stored values by key that the attribution replaces only while it still holds them.
 	 * @return true|\WP_Error
 	 */
-	private function record_unsplash_attribution( int $attachment_id, array $attribution ): true|\WP_Error {
-		if ( ! $this->write_unsplash_meta( $attachment_id, $attribution ) ) {
+	private function record_unsplash_attribution( int $attachment_id, array $attribution, array $replaces = [] ): true|\WP_Error {
+		if ( ! $this->write_unsplash_meta( $attachment_id, $attribution, $replaces ) ) {
 			return $this->unsplash_meta_error(
 				[
 					'status'       => 500,
