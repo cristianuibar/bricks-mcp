@@ -1341,16 +1341,16 @@ final class Content implements Module {
 			$settings[ self::BRICKS_ROBOTS_SETTING ] = array() === $robots ? null : $robots;
 		}
 
-		// The SEO text settings the save changes are checked, written or changed by a sanitizer, so ones stored before do not block it.
+		// The SEO text settings written and those a sanitizer changed are checked, so other ones stored before do not block the save.
 		$before = $this->bricks_page_settings( $post_id );
 		$result = $this->guard_seo_meta(
 			$post_id,
 			defined( 'BRICKS_DB_PAGE_SETTINGS' ) ? BRICKS_DB_PAGE_SETTINGS : '_bricks_page_settings',
-			static function ( mixed $stored ) use ( $before ): ?\WP_Error {
+			static function ( mixed $stored ) use ( $before, $fields ): ?\WP_Error {
 				$stored  = (array) $stored;
 				$changed = [];
 				foreach ( self::BRICKS_SEO_SETTINGS as $field => $setting ) {
-					if ( ( $stored[ $setting ] ?? null ) !== ( $before[ $setting ] ?? null ) ) {
+					if ( array_key_exists( $field, $fields ) || ( $stored[ $setting ] ?? null ) !== ( $before[ $setting ] ?? null ) ) {
 						$changed[ $field ] = $stored[ $setting ] ?? null;
 					}
 				}

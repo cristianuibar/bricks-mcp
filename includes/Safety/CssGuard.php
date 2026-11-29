@@ -259,7 +259,7 @@ final class CssGuard {
 	}
 
 	/**
-	 * Check sanitized SEO text against the HTML size limit, styled or not, and for styles.
+	 * Check sanitized SEO text against the HTML size limit, styled or not, and for any style, which plain text cannot hold.
 	 *
 	 * @param string $text Sanitized text.
 	 * @param string $path Input path.
@@ -270,7 +270,7 @@ final class CssGuard {
 			return $this->unchecked_error( $path, 'html_size', __( 'HTML exceeds the 1 MB limit.', 'bricks-mcp' ) );
 		}
 
-		return $this->scan_input( $text, $path );
+		return $this->scan_html( $text, $path, true );
 	}
 
 	/**
@@ -431,9 +431,10 @@ final class CssGuard {
 	 *
 	 * @param string $html String value.
 	 * @param string $path Input path.
+	 * @param bool   $plain_text Whether the string is plain text after sanitizing, so allowed styles are blocked too.
 	 * @return \WP_Error|null
 	 */
-	private function scan_html( string $html, string $path ): ?\WP_Error {
+	private function scan_html( string $html, string $path, bool $plain_text = false ): ?\WP_Error {
 		if ( ! $this->may_hold_style_markup( $html ) ) {
 			return null;
 		}
@@ -465,6 +466,9 @@ final class CssGuard {
 			foreach ( $xpath->query( $query ) as $index => $node ) {
 				// phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
 				$error = $this->check_css( $node->textContent, "$path.$type.$index" );
+				if ( null === $error && $plain_text ) {
+					$error = $this->unchecked_error( "$path.$type.$index", 'seo_style', __( 'a plain-text SEO field cannot hold styles after sanitizing.', 'bricks-mcp' ) );
+				}
 				if ( null !== $error ) {
 					return $error;
 				}

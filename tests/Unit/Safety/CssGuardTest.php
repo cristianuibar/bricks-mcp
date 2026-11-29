@@ -338,6 +338,7 @@ final class CssGuardTest extends TestCase {
 			'expanded past the limit'            => '&lt;p style=&quot;color: red&quot;&gt;[pad]',
 			'decoded into a style attribute'     => $styled,
 			'oversized decoded under the limit'  => $styled . str_repeat( '&amp;', 220000 ),
+			'decoded into an allowed style'      => '&lt;span style=&quot;color: red&quot;&gt;Short&lt;/span&gt;',
 			'plain after decoding'               => 'Fish &amp; chips',
 			'oversized plain after decoding'     => str_repeat( '&amp;', 220000 ),
 			'plain expanded past the limit'      => 'Fish [pad]',
@@ -349,6 +350,7 @@ final class CssGuardTest extends TestCase {
 				'expanded past the limit'            => [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ],
 				'decoded into a style attribute'     => [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ],
 				'oversized decoded under the limit'  => [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ],
+				'decoded into an allowed style'      => [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'seo_style' ],
 				'plain after decoding'               => 'executed',
 				'oversized plain after decoding'     => 'executed',
 				'plain expanded past the limit'      => [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ],
@@ -405,6 +407,7 @@ final class CssGuardTest extends TestCase {
 		foreach ( [
 			'expanded past the limit'        => '[summary]',
 			'decoded into a style attribute' => '&lt;span style=&quot;behavior: url(example.htc)&quot;&gt;Short&lt;/span&gt;',
+			'decoded into an allowed style'  => '&lt;span style=&quot;color: red&quot;&gt;Short&lt;/span&gt;',
 			'plain after decoding'           => 'Fish &amp; chips',
 		] as $case => $description ) {
 			$result           = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $description ] ] );
@@ -415,6 +418,7 @@ final class CssGuardTest extends TestCase {
 			[
 				'expanded past the limit'        => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], '' ],
 				'decoded into a style attribute' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], '' ],
+				'decoded into an allowed style'  => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'seo_style' ], '' ],
 				'plain after decoding'           => [ 'saved', 'Fish & chips' ],
 			],
 			$results
@@ -468,12 +472,21 @@ final class CssGuardTest extends TestCase {
 		$result                                  = $ability->execute( [ 'postId' => 42, 'seo' => [ 'title' => 'New title' ] ] );
 		$results['sibling expanded']             = [ $result instanceof WP_Error ? $result->get_error_data() : 'saved', get_post_meta( 42, '_bricks_page_settings', true ) ];
 
+		// A requested description that expands to the oversized one already stored.
+		$oversized                               = str_repeat( 'x', 1048577 );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = false;
+		update_post_meta( 42, '_bricks_page_settings', [ 'metaDescription' => $oversized ] );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$result                                  = $ability->execute( [ 'postId' => 42, 'seo' => [ 'title' => 'New title', 'description' => '[summary]' ] ] );
+		$results['requested equals stored']      = [ $result instanceof WP_Error ? $result->get_error_data() : 'saved', get_post_meta( 42, '_bricks_page_settings', true ) === [ 'metaDescription' => $oversized ] ];
+
 		self::assertSame(
 			[
 				'expanded past the limit'        => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], [ 'sharingTitle' => $styled ] ],
 				'decoded into a style attribute' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], [ 'sharingTitle' => $styled ] ],
 				'plain after decoding'           => [ 'saved', [ 'metaDescription' => 'Fish & chips', 'sharingTitle' => $styled ] ],
 				'sibling expanded'               => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], [ 'metaDescription' => '[summary]' ] ],
+				'requested equals stored'        => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], true ],
 			],
 			$results
 		);
