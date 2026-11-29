@@ -11,7 +11,6 @@ declare(strict_types=1);
 namespace BricksMCP\Tests\Unit\Abilities;
 
 use BricksMCP\Abilities\Registrar;
-use BricksMCP\Options;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -76,73 +75,15 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	/**
-	 * Prompts the MCP Adapter's default server projects from the registered abilities: public abilities with
-	 * meta.mcp.type prompt, keyed by the wire name (the ability name with the slash turned into a hyphen).
+	 * Run a registered prompt ability. MCP sends every argument as a string. The MCP Adapter's prompts/list and
+	 * prompts/get are covered on the real endpoint by tests/Integration/WorkflowPromptsTest.php.
 	 *
-	 * @return array<string, \WP_Ability>
-	 */
-	private function served_prompts(): array {
-		$prompts = [];
-
-		foreach ( wp_get_abilities() as $ability ) {
-			$meta = $ability->get_meta();
-			$mcp  = $meta['mcp'] ?? [];
-
-			if ( ! ( isset( $mcp['public'] ) ? (bool) $mcp['public'] : true === ( $meta['public'] ?? false ) ) || 'prompt' !== ( $mcp['type'] ?? 'tool' ) ) {
-				continue;
-			}
-
-			$prompts[ str_replace( '/', '-', trim( $ability->get_name() ) ) ] = $ability;
-		}
-
-		return $prompts;
-	}
-
-	/**
-	 * The prompts/list result: arguments converted from each served prompt's input schema, keyed by wire name.
-	 *
-	 * @return array<string, array<int, array<string, mixed>>>
-	 */
-	private function prompts_list(): array {
-		$prompts = [];
-
-		foreach ( $this->served_prompts() as $wire_name => $ability ) {
-			$schema    = $ability->get_args()['input_schema'] ?? [];
-			$arguments = [];
-
-			foreach ( $schema['properties'] ?? [] as $name => $property ) {
-				$arguments[] = array_filter(
-					[
-						'name'        => $name,
-						'description' => $property['description'] ?? null,
-						'required'    => in_array( $name, $schema['required'] ?? [], true ) ? true : null,
-					],
-					static fn( $value ) => null !== $value
-				);
-			}
-
-			$prompts[ $wire_name ] = $arguments;
-		}
-
-		return $prompts;
-	}
-
-	/**
-	 * The prompts/get result for a wire name: only a served prompt resolves, then the ability validates the
-	 * arguments, checks permission and runs. MCP sends every argument as a string.
-	 *
-	 * @param string                $wire_name Prompt name as listed by prompts/list.
+	 * @param string                $name      Ability name.
 	 * @param array<string, string> $arguments Prompt arguments.
 	 * @return mixed
 	 */
-	private function prompts_get( string $wire_name, array $arguments ): mixed {
-		$prompt = $this->served_prompts()[ trim( $wire_name ) ] ?? null;
-
-		if ( null === $prompt ) {
-			return new \WP_Error( 'prompt_not_found', 'Prompt not found: ' . $wire_name );
-		}
-
-		return $prompt->execute( $arguments );
+	private function run_prompt( string $name, array $arguments ): mixed {
+		return wp_get_ability( $name )->execute( $arguments );
 	}
 
 	/**
@@ -160,56 +101,32 @@ final class WorkflowsTest extends TestCase {
 		return $result['messages'][0]['content']['text'];
 	}
 
-	public function test_both_prompts_appear_in_prompts_list_with_their_arguments(): void {
-		$prompts = $this->prompts_list();
+	public function test_both_prompts_register_as_public_prompts_with_their_argument_schema(): void {
+		$expected = [
+			'bricks-mcp/build-section' => [ [ 'page_id', 'description', 'position' ], [ 'page_id', 'description' ] ],
+			'bricks-mcp/restyle-page'  => [ [ 'page_id', 'style_changes' ], [ 'page_id', 'style_changes' ] ],
+		];
 
-		$this->assertArrayHasKey( 'bricks-mcp-audit-page', $prompts );
-		$this->assertSame(
-			[
-				[ 'page_id', true ],
-				[ 'description', true ],
-				[ 'position', false ],
-			],
-			array_map( static fn( array $arg ): array => [ $arg['name'], $arg['required'] ?? false ], $prompts['bricks-mcp-build-section'] )
-		);
-		$this->assertSame(
-			[
-				[ 'page_id', true ],
-				[ 'style_changes', true ],
-			],
-			array_map( static fn( array $arg ): array => [ $arg['name'], $arg['required'] ?? false ], $prompts['bricks-mcp-restyle-page'] )
-		);
+		foreach ( $expected as $name => [ $properties, $required ] ) {
+			$ability = wp_get_ability( $name );
+			$this->assertNotNull( $ability, $name );
+			$this->assertTrue( $ability->get_meta()['public'], $name );
+			$this->assertSame( 'prompt', $ability->get_meta()['mcp']['type'], $name );
 
-		foreach ( [ 'bricks-mcp-build-section', 'bricks-mcp-restyle-page' ] as $name ) {
-			foreach ( $prompts[ $name ] as $argument ) {
-				$this->assertNotSame( '', trim( $argument['description'] ?? '' ), $name . ' ' . $argument['name'] );
+			$schema = $ability->get_args()['input_schema'];
+			$this->assertSame( $properties, array_keys( $schema['properties'] ), $name );
+			$this->assertSame( $required, $schema['required'], $name );
+
+			foreach ( $schema['properties'] as $argument => $property ) {
+				$this->assertNotSame( '', trim( $property['description'] ?? '' ), $name . ' ' . $argument );
 			}
 		}
 	}
 
-	public function test_a_disabled_prompt_is_neither_listed_nor_retrievable(): void {
-		$GLOBALS['_bricks_mcp_test_abilities'] = [];
-		update_option( Options::OPTION, [ 'disabled_abilities' => [ 'bricks-mcp/restyle-page' ] ] );
-		( new Registrar() )->register_abilities();
-
-		$this->assertArrayHasKey( 'bricks-mcp-build-section', $this->prompts_list() );
-		$this->assertArrayNotHasKey( 'bricks-mcp-restyle-page', $this->prompts_list() );
-		$this->assertSame(
-			'prompt_not_found',
-			$this->prompts_get(
-				'bricks-mcp-restyle-page',
-				[
-					'page_id'       => '7',
-					'style_changes' => 'Bigger',
-				]
-			)->get_error_code()
-		);
-	}
-
 	public function test_build_section_loads_the_design_context_first_and_interpolates_the_arguments(): void {
 		$text = $this->text_of(
-			$this->prompts_get(
-				'bricks-mcp-build-section',
+			$this->run_prompt(
+				'bricks-mcp/build-section',
 				[
 					'page_id'     => '7',
 					'description' => 'Three pricing cards with a highlighted middle plan',
@@ -229,8 +146,8 @@ final class WorkflowsTest extends TestCase {
 
 	public function test_build_section_appends_to_the_page_without_a_position(): void {
 		$text = $this->text_of(
-			$this->prompts_get(
-				'bricks-mcp-build-section',
+			$this->run_prompt(
+				'bricks-mcp/build-section',
 				[
 					'page_id'     => '7',
 					'description' => 'A testimonial slider',
@@ -243,8 +160,8 @@ final class WorkflowsTest extends TestCase {
 
 	public function test_restyle_page_reads_the_page_and_design_context_and_asks_for_a_before_after_summary(): void {
 		$text = $this->text_of(
-			$this->prompts_get(
-				'bricks-mcp-restyle-page',
+			$this->run_prompt(
+				'bricks-mcp/restyle-page',
 				[
 					'page_id'       => '7',
 					'style_changes' => 'Darker headings and more spacing on mobile',
@@ -268,20 +185,20 @@ final class WorkflowsTest extends TestCase {
 	 */
 	public static function invalid_arguments(): array {
 		return [
-			'build-section without page_id'     => [ 'bricks-mcp-build-section', [ 'description' => 'Hero' ], 'page_id' ],
-			'build-section without description' => [ 'bricks-mcp-build-section', [ 'page_id' => '7' ], 'description' ],
+			'build-section without page_id'     => [ 'bricks-mcp/build-section', [ 'description' => 'Hero' ], 'page_id' ],
+			'build-section without description' => [ 'bricks-mcp/build-section', [ 'page_id' => '7' ], 'description' ],
 			'build-section empty description'   => [
-				'bricks-mcp-build-section',
+				'bricks-mcp/build-section',
 				[
 					'page_id'     => '7',
 					'description' => '',
 				],
 				'description',
 			],
-			'restyle-page without page_id'      => [ 'bricks-mcp-restyle-page', [ 'style_changes' => 'Bigger' ], 'page_id' ],
-			'restyle-page without changes'      => [ 'bricks-mcp-restyle-page', [ 'page_id' => '7' ], 'style_changes' ],
+			'restyle-page without page_id'      => [ 'bricks-mcp/restyle-page', [ 'style_changes' => 'Bigger' ], 'page_id' ],
+			'restyle-page without changes'      => [ 'bricks-mcp/restyle-page', [ 'page_id' => '7' ], 'style_changes' ],
 			'restyle-page empty changes'        => [
-				'bricks-mcp-restyle-page',
+				'bricks-mcp/restyle-page',
 				[
 					'page_id'       => '7',
 					'style_changes' => '',
@@ -292,13 +209,13 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	/**
-	 * @param string                $name      Prompt wire name.
+	 * @param string                $name      Ability name.
 	 * @param array<string, string> $arguments Prompt arguments.
 	 * @param string                $missing   Argument the error names.
 	 */
 	#[DataProvider( 'invalid_arguments' )]
 	public function test_missing_required_arguments_return_an_error_naming_the_argument( string $name, array $arguments, string $missing ): void {
-		$result = $this->prompts_get( $name, $arguments );
+		$result = $this->run_prompt( $name, $arguments );
 
 		$this->assertInstanceOf( \WP_Error::class, $result );
 		$this->assertSame( 'ability_invalid_input', $result->get_error_code() );
@@ -312,33 +229,33 @@ final class WorkflowsTest extends TestCase {
 	 */
 	public static function valid_arguments(): array {
 		return [
-			'build-section' => [ 'bricks-mcp-build-section', [ 'description' => 'Hero' ] ],
-			'restyle-page'  => [ 'bricks-mcp-restyle-page', [ 'style_changes' => 'Bigger' ] ],
+			'build-section' => [ 'bricks-mcp/build-section', [ 'description' => 'Hero' ] ],
+			'restyle-page'  => [ 'bricks-mcp/restyle-page', [ 'style_changes' => 'Bigger' ] ],
 		];
 	}
 
 	/**
-	 * @param string                $name      Prompt wire name.
+	 * @param string                $name      Ability name.
 	 * @param array<string, string> $arguments Prompt arguments besides page_id.
 	 */
 	#[DataProvider( 'valid_arguments' )]
 	public function test_prompts_require_edit_and_builder_access_to_the_page( string $name, array $arguments ): void {
-		$this->assertSame( 'bricks_mcp_post_not_found', $this->prompts_get( $name, [ 'page_id' => '404' ] + $arguments )->get_error_code() );
+		$this->assertSame( 'bricks_mcp_post_not_found', $this->run_prompt( $name, [ 'page_id' => '404' ] + $arguments )->get_error_code() );
 
 		\Bricks\Capabilities::$can_use_builder = false;
-		$this->assertSame( 'bricks_mcp_forbidden_builder', $this->prompts_get( $name, [ 'page_id' => '7' ] + $arguments )->get_error_code() );
+		$this->assertSame( 'bricks_mcp_forbidden_builder', $this->run_prompt( $name, [ 'page_id' => '7' ] + $arguments )->get_error_code() );
 
 		$GLOBALS['_bricks_mcp_test_caps']['edit_post'] = false;
-		$this->assertSame( 'bricks_mcp_forbidden', $this->prompts_get( $name, [ 'page_id' => '7' ] + $arguments )->get_error_code() );
+		$this->assertSame( 'bricks_mcp_forbidden', $this->run_prompt( $name, [ 'page_id' => '7' ] + $arguments )->get_error_code() );
 	}
 
 	/**
-	 * @param string                $name      Prompt wire name.
+	 * @param string                $name      Ability name.
 	 * @param array<string, string> $arguments Prompt arguments besides page_id.
 	 */
 	#[DataProvider( 'valid_arguments' )]
 	public function test_every_ability_a_prompt_names_exists_in_bricks_or_this_plugin( string $name, array $arguments ): void {
-		$text = $this->text_of( $this->prompts_get( $name, [ 'page_id' => '7' ] + $arguments ) );
+		$text = $this->text_of( $this->run_prompt( $name, [ 'page_id' => '7' ] + $arguments ) );
 
 		preg_match_all( '#\bbricks(?:-mcp)?/[a-z0-9-]+#', $text, $matches );
 		$this->assertNotEmpty( $matches[0] );
