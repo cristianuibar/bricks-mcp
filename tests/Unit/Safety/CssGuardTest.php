@@ -408,6 +408,7 @@ final class CssGuardTest extends TestCase {
 			'expanded past the limit'        => '[summary]',
 			'decoded into a style attribute' => '&lt;span style=&quot;behavior: url(example.htc)&quot;&gt;Short&lt;/span&gt;',
 			'decoded into an allowed style'  => '&lt;span style=&quot;color: red&quot;&gt;Short&lt;/span&gt;',
+			'decoded into a styled body tag' => '&lt;body style=&quot;color: red&quot;&gt;Short&lt;/body&gt;',
 			'plain after decoding'           => 'Fish &amp; chips',
 		] as $case => $description ) {
 			$result           = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $description ] ] );
@@ -419,6 +420,7 @@ final class CssGuardTest extends TestCase {
 				'expanded past the limit'        => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], '' ],
 				'decoded into a style attribute' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], '' ],
 				'decoded into an allowed style'  => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'seo_style' ], '' ],
+				'decoded into a styled body tag' => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'seo_style' ], '' ],
 				'plain after decoding'           => [ 'saved', 'Fish & chips' ],
 			],
 			$results

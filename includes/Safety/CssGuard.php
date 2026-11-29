@@ -431,7 +431,7 @@ final class CssGuard {
 	 *
 	 * @param string $html String value.
 	 * @param string $path Input path.
-	 * @param bool   $plain_text Whether the string is plain text after sanitizing, so allowed styles are blocked too.
+	 * @param bool   $plain_text Whether the string is plain text after sanitizing, so allowed styles and any start tag holding a style name are blocked too.
 	 * @return \WP_Error|null
 	 */
 	private function scan_html( string $html, string $path, bool $plain_text = false ): ?\WP_Error {
@@ -475,7 +475,8 @@ final class CssGuard {
 			}
 		}
 
-		return null;
+		// The parser drops some styles, such as those on a repeated body tag, so plain text with a style start tag is refused.
+		return $plain_text ? $this->unchecked_error( $path, 'seo_style', __( 'a plain-text SEO field cannot hold styles after sanitizing.', 'bricks-mcp' ) ) : null;
 	}
 
 	/**
