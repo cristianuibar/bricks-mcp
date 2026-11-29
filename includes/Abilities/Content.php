@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace BricksMCP\Abilities;
 
+use BricksMCP\Safety\CssGuard;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -537,6 +539,13 @@ final class Content implements Module {
 
 		if ( is_wp_error( $requested ) ) {
 			return $requested;
+		}
+
+		// A sanitize filter may return other text than it did for validation, so the text written is checked.
+		$blocked = CssGuard::check_seo_text( $requested );
+
+		if ( null !== $blocked ) {
+			return $blocked;
 		}
 
 		$supported   = $this->supported_seo_fields( $source );

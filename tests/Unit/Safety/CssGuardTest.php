@@ -351,7 +351,7 @@ final class CssGuardTest extends TestCase {
 				'oversized decoded under the limit'  => [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ],
 				'plain after decoding'               => 'executed',
 				'oversized plain after decoding'     => 'executed',
-				'plain expanded past the limit'      => 'executed',
+				'plain expanded past the limit'      => [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ],
 			],
 			array_map(
 				static function ( string $description ) use ( $ability ): mixed {
@@ -361,6 +361,33 @@ final class CssGuardTest extends TestCase {
 				$cases
 			)
 		);
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_update_seo_checks_the_text_it_writes_when_a_sanitize_filter_changes_its_answer(): void {
+		eval( 'final class WPSEO_Options { public static function get( string $key, mixed $default = null ): mixed { return $default; } }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake Yoast class in this separate test process only.
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		// Like a stateful site filter: a short excerpt while the guard validates, decoded styled HTML for the write.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$calls                                   = 0;
+		add_filter(
+			'sanitize_text_field',
+			static function ( string $text, string $raw ) use ( &$calls ): string {
+				return 1 === ++$calls ? 'Short excerpt' : html_entity_decode( $raw, ENT_QUOTES | ENT_HTML5 );
+			},
+			10,
+			2
+		);
+
+		$result = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => '&lt;span style=&quot;behavior: url(example.htc)&quot;&gt;Short&lt;/span&gt;' ] ] );
+
+		self::assertSame( 2, $calls );
+		self::assertInstanceOf( WP_Error::class, $result );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], $result->get_error_data() );
+		self::assertSame( '', get_post_meta( 42, '_yoast_wpseo_metadesc', true ) );
 	}
 
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {

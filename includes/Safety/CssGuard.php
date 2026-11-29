@@ -155,8 +155,9 @@ final class CssGuard {
 	 * The ability strips markup from these fields before storing them, so copied markup is
 	 * checked as the text that remains. Fields over the HTML size limit are scanned raw first, so
 	 * a styled one fails the size check before any field is copied. Then every field is sanitized
-	 * and scanned one at a time, as a `sanitize_text_field` filter may decode or expand an accepted
-	 * value into styled or oversized HTML. The ability itself still receives the raw input.
+	 * and checked one at a time, as a `sanitize_text_field` filter may decode or expand an accepted
+	 * value into styled HTML or text over the limit. The ability itself still receives the raw
+	 * input and checks the text it stores with check_seo_text().
 	 *
 	 * @param mixed $input Normalized `bricks-mcp/update-seo` input.
 	 * @return \WP_Error|null
@@ -173,7 +174,7 @@ final class CssGuard {
 		foreach ( [ true, false ] as $raw ) {
 			foreach ( $fields as $field ) {
 				if ( ! $raw || strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ) {
-					$error = $this->scan_input( $raw ? $seo[ $field ] : sanitize_text_field( $seo[ $field ] ), "seo.$field" );
+					$error = $raw ? $this->scan_input( $seo[ $field ], "seo.$field" ) : $this->scan_seo_text( sanitize_text_field( $seo[ $field ] ), "seo.$field" );
 					if ( null !== $error ) {
 						return $error;
 					}
@@ -183,6 +184,46 @@ final class CssGuard {
 
 		// Replaced rather than assigned, so a caller's reference to `seo` is left as it was.
 		return $this->scan_input( array_replace( $input, [ 'seo' => array_diff_key( $seo, array_flip( $fields ) ) ] ) );
+	}
+
+	/**
+	 * Check the plain-text SEO fields `bricks-mcp/update-seo` is about to store.
+	 *
+	 * Validation scans its own sanitized copy, and a `sanitize_text_field` filter may return
+	 * other text when the ability sanitizes the fields again, so the text written is checked too.
+	 *
+	 * @param array<string, mixed> $fields Sanitized SEO fields.
+	 * @return \WP_Error|null
+	 */
+	public static function check_seo_text( array $fields ): ?\WP_Error {
+		if ( ! Options::get()['css_guard'] ) {
+			return null;
+		}
+
+		$guard = new self();
+		foreach ( Content::SEO_TEXT_FIELDS as $field ) {
+			$error = is_string( $fields[ $field ] ?? null ) ? $guard->scan_seo_text( $fields[ $field ], "seo.$field" ) : null;
+			if ( null !== $error ) {
+				return $error;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Check sanitized SEO text against the HTML size limit, styled or not, and for styles.
+	 *
+	 * @param string $text Sanitized text.
+	 * @param string $path Input path.
+	 * @return \WP_Error|null
+	 */
+	private function scan_seo_text( string $text, string $path ): ?\WP_Error {
+		if ( strlen( $text ) > self::HTML_SIZE_LIMIT ) {
+			return $this->unchecked_error( $path, 'html_size', __( 'HTML exceeds the 1 MB limit.', 'bricks-mcp' ) );
+		}
+
+		return $this->scan_input( $text, $path );
 	}
 
 	/**
