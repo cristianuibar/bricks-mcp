@@ -266,7 +266,9 @@ final class Media implements Module {
 				while ( null !== $existing_id ) {
 					clean_post_cache( $existing_id );
 					$existing_post = get_post( $existing_id );
-					if ( $existing_post && 'attachment' === $existing_post->post_type && 'inherit' === $existing_post->post_status ) {
+					// An editor may make the replacement private after the lookup. It is still live, so it is not uploaded
+					// again; the checks below decide whether this caller may see it.
+					if ( $existing_post && 'attachment' === $existing_post->post_type && in_array( $existing_post->post_status, [ 'inherit', 'private' ], true ) ) {
 						break;
 					}
 					// An editor deleted or trashed the replacement after the lookup, and WordPress purges trashed media

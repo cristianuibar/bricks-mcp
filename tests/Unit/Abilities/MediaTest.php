@@ -1904,6 +1904,42 @@ final class MediaTest extends TestCase {
 		$this->assertTrue( $after_stale['duplicate'] );
 		$this->assertSame( 15, $after_stale['postId'] );
 		$this->assertSame( [ $live_id, $replacement_id ], $attachment_ids() );
+
+		// A credited replacement that an editor makes private right after the retry finds it is still live, so it is not
+		// uploaded again: it is reused for a caller who can edit it, and refused to one who cannot read it.
+		foreach ( [ 'editable', 'unreadable' ] as $access ) {
+			$clear_attachments();
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$kept_error = $import();
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+			$this->assertInstanceOf( \WP_Error::class, $kept_error, $access );
+			$deleted_id     = $kept_error->get_error_data()['attachmentId'];
+			$replacement_id = null;
+			$on_api_fetch   = static function () use ( $deleted_id, $access, $import, &$replacement_id, &$after_lookup ): void {
+				wp_delete_attachment( $deleted_id, true );
+				$replacement_id = $import()['attachmentId'];
+				$after_lookup   = static function () use ( $access, $replacement_id ): void {
+					$GLOBALS['_bricks_mcp_test_posts'][ $replacement_id ]->post_status = 'private';
+					if ( 'unreadable' === $access ) {
+						$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][ $replacement_id ] = false;
+						$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][ $replacement_id ] = false;
+					}
+				};
+			};
+			$after_private = $import();
+			unset( $GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][ $replacement_id ], $GLOBALS['_bricks_mcp_test_object_caps']['read_post'][ $replacement_id ] );
+			if ( 'editable' === $access ) {
+				$this->assertIsArray( $after_private, $access );
+				$this->assertSame( $replacement_id, $after_private['attachmentId'], $access );
+				$this->assertTrue( $after_private['duplicate'], $access );
+				$this->assertSame( 15, $after_private['postId'], $access );
+			} else {
+				$this->assertInstanceOf( \WP_Error::class, $after_private, $access );
+				$this->assertSame( 'bricks_mcp_forbidden', $after_private->get_error_code(), $access );
+				$this->assertSame( 403, $after_private->get_error_data()['status'], $access );
+			}
+			$this->assertSame( [ $replacement_id ], $attachment_ids(), $access );
+		}
 		$GLOBALS['_bricks_mcp_test_get_posts_return'] = $lookup;
 
 		// A credited replacement that an editor attaches to a post this caller cannot read is not shown to the caller, nor
