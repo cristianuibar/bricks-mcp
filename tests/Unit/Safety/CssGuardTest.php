@@ -279,6 +279,28 @@ final class CssGuardTest extends TestCase {
 		self::assertSame( [ 'status' => 400, 'path' => 'content', 'pattern' => 'html_size' ], $result->get_error_data() );
 	}
 
+	public function test_blocks_oversized_styled_seo_text_without_sanitizing_it_when_memory_is_short(): void {
+		$ability  = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
+		$html     = '<p style="color: red">' . str_repeat( 'x', 4194304 ) . '</p>';
+		$results  = [];
+		$expected = [];
+		$limit    = ini_get( 'memory_limit' );
+		self::assertNotFalse( ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + 2097152 ) ) );
+		try {
+			foreach ( [ 'title', 'description', 'ogTitle', 'ogDescription', 'twitterTitle', 'twitterDescription', 'focusKeyword' ] as $field ) {
+				foreach ( [ 'array' => [ $field => $html ], 'object' => (object) [ $field => $html ] ] as $shape => $seo ) {
+					$result                      = $ability->execute( [ 'postId' => 42, 'seo' => $seo ] );
+					$results[ "$shape $field" ]  = $result instanceof WP_Error ? $result->get_error_data() : $result;
+					$expected[ "$shape $field" ] = [ 'status' => 400, 'path' => "seo.$field", 'pattern' => 'html_size' ];
+				}
+			}
+		} finally {
+			ini_set( 'memory_limit', $limit );
+		}
+
+		self::assertSame( $expected, $results );
+	}
+
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {
 		$GLOBALS['_bricks_mcp_test_missing_classes'] = [ \DOMDocument::class ];
 

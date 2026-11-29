@@ -60,6 +60,13 @@ final class CssGuard {
 	private const CHILD_KEYS = [ 'children', 'slotChildren' ];
 
 	/**
+	 * Largest HTML string, in bytes, the guard parses for styles.
+	 *
+	 * @var int
+	 */
+	private const HTML_SIZE_LIMIT = 1048576;
+
+	/**
 	 * Stored elements by post ID and element ID, without their child keys, while a move saves them.
 	 *
 	 * @var array<int, array<int|string, array<string, mixed>>>
@@ -146,7 +153,8 @@ final class CssGuard {
 	 * Replace the plain-text SEO fields with the text `bricks-mcp/update-seo` stores for them.
 	 *
 	 * The ability strips markup from these fields before storing them, so copied markup is
-	 * checked as the text that remains. The ability itself still receives the raw input.
+	 * checked as the text that remains. A field over the HTML size limit stays raw, so a styled
+	 * one fails the size check without being copied. The ability itself still receives the raw input.
 	 *
 	 * @param mixed $input Normalized `bricks-mcp/update-seo` input.
 	 * @return mixed
@@ -160,7 +168,7 @@ final class CssGuard {
 
 		$seo = (array) $seo;
 		foreach ( Content::SEO_TEXT_FIELDS as $field ) {
-			if ( is_string( $seo[ $field ] ?? null ) ) {
+			if ( is_string( $seo[ $field ] ?? null ) && strlen( $seo[ $field ] ) <= self::HTML_SIZE_LIMIT ) {
 				$seo[ $field ] = sanitize_text_field( $seo[ $field ] );
 			}
 		}
@@ -334,7 +342,7 @@ final class CssGuard {
 			return null;
 		}
 
-		if ( strlen( $html ) > 1048576 ) {
+		if ( strlen( $html ) > self::HTML_SIZE_LIMIT ) {
 			return $this->unchecked_error( $path, 'html_size', __( 'HTML exceeds the 1 MB limit.', 'bricks-mcp' ) );
 		}
 
