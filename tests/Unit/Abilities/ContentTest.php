@@ -283,52 +283,75 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * Stored Twitter titles and the error a refused use-Facebook toggle then gives.
+	 * Stored Twitter titles, the rows the database refuses to update, the error the write then gives and the Twitter title sent.
 	 *
-	 * @return array<string, array{0: array<string, string>, 1: string}>
+	 * @return array<string, array{0: array<string, string>, 1: string[], 2: string, 3?: string}>
 	 */
 	public static function refused_use_facebook_toggle_writes(): array {
 		return [
-			'both Twitter rows saved'       => [
+			'both Twitter rows saved'                  => [
 				[],
+				[ 'rank_math_twitter_use_facebook' ],
 				"The database did not switch off Rank Math's use-Facebook toggle, so Rank Math ignores the saved twitterTitle, twitterDescription. Re-read the SEO before retrying.",
 			],
-			'Twitter title update refused' => [
+			'Twitter title and toggle updates refused' => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. The database did not switch off Rank Math's use-Facebook toggle, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				[ 'rank_math_twitter_use_facebook', 'rank_math_twitter_title' ],
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+			],
+			// Switching the toggle off here would make Rank Math show the stale "Old tweet" for a title the write refused.
+			'only the Twitter title update refused'    => [
+				[ 'rank_math_twitter_title' => 'Old tweet' ],
+				[ 'rank_math_twitter_title' ],
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+			],
+			// A refused clear leaves "Old tweet" stored too, so it must keep the toggle on like a refused title.
+			'Twitter title clear refused'              => [
+				[ 'rank_math_twitter_title' => 'Old tweet' ],
+				[ 'rank_math_twitter_title' ],
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				'',
 			],
 		];
 	}
 
 	/**
-	 * A use-Facebook toggle the database refuses to switch off fails every Twitter override sent, not only the first:
-	 * Rank Math ignores them all while the toggle stays on. The error tells the overrides it saved from those it did not.
+	 * Rank Math ignores every Twitter override while the use-Facebook toggle is on, so a toggle the database refuses to
+	 * switch off fails every Twitter override sent, not only the first. A Twitter override the database refuses keeps the
+	 * toggle on, so Rank Math does not show that field's stale stored value. The error tells saved overrides from unsaved.
 	 *
-	 * @param array<string, string> $stored  Meta stored before the write; the fake database refuses to update these rows.
+	 * @param array<string, string> $stored  Meta stored before the write.
+	 * @param string[]              $refused Meta keys whose existing row the fake database refuses to update.
 	 * @param string                $message Expected error message.
+	 * @param string                $title   Twitter title sent; empty clears it.
 	 * @return void
 	 */
 	#[DataProvider( 'refused_use_facebook_toggle_writes' )]
 	#[RunInSeparateProcess]
 	#[PreserveGlobalState( false )]
-	public function test_rank_math_refused_use_facebook_toggle_fails_every_twitter_override( array $stored, string $message ): void {
+	public function test_rank_math_refused_use_facebook_toggle_fails_every_twitter_override( array $stored, array $refused, string $message, string $title = 'Tweet title' ): void {
 		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
 		update_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', 'on' );
 		foreach ( $stored as $meta_key => $value ) {
 			update_post_meta( self::POST_ID, $meta_key, $value );
 		}
-		// Like wpdb when MySQL accepts the new Twitter rows but refuses the UPDATE of the existing toggle row.
-		$GLOBALS['wpdb'] = new class() extends \wpdb {
+		// Like wpdb when MySQL accepts the new Twitter rows but refuses the UPDATE of some existing rows.
+		$GLOBALS['wpdb'] = new class( $refused ) extends \wpdb {
+			/**
+			 * @param string[] $refused Meta keys whose UPDATE fails.
+			 */
+			public function __construct( private array $refused ) {}
+
 			/**
 			 * @param string               $table        Table name.
 			 * @param array<string, mixed> $data         Column values.
 			 * @param array<string, mixed> $where        Column values to match.
 			 * @param string[]|string|null $format       Formats.
 			 * @param string[]|string|null $where_format Where formats.
-			 * @return false
+			 * @return int|false
 			 */
 			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
-				return false;
+				return in_array( $where['meta_key'], $this->refused, true ) ? false : parent::update( $table, $data, $where, $format, $where_format );
 			}
 		};
 
@@ -338,7 +361,7 @@ final class ContentTest extends TestCase {
 				'postId' => self::POST_ID,
 				'seo'    => [
 					'ogTitle'            => 'Share title',
-					'twitterTitle'       => 'Tweet title',
+					'twitterTitle'       => $title,
 					'twitterDescription' => 'Tweet description',
 				],
 			]
@@ -348,6 +371,7 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'bricks_mcp_seo_write_failed', $result->get_error_code() );
 		$this->assertSame( [ 'twitterTitle', 'twitterDescription' ], $result->get_error_data()['failedFields'] );
 		$this->assertSame( $message, $result->get_error_message() );
+		$this->assertSame( $stored['rank_math_twitter_title'] ?? $title, get_post_meta( self::POST_ID, 'rank_math_twitter_title', true ) );
 		$this->assertSame( 'Tweet description', get_post_meta( self::POST_ID, 'rank_math_twitter_description', true ) );
 		$this->assertSame( 'on', get_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', true ) );
 	}
