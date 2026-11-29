@@ -502,6 +502,45 @@ final class CssGuardTest extends TestCase {
 		self::assertSame( [ 'documentTitle' => 'Short title' ], get_post_meta( 42, '_bricks_page_settings', true ) );
 	}
 
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_update_seo_refuses_any_style_a_sanitize_filter_decodes_into_seo_text(): void {
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		wp_register_ability(
+			'bricks/set-page-settings',
+			[
+				'execute_callback' => static function ( array $input ): array {
+					update_post_meta( $input['postId'], '_bricks_page_settings', $input['settings'] );
+					return [ 'postId' => $input['postId'], 'settings' => $input['settings'] ];
+				},
+			]
+		);
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		// Like a site filter that decodes entities in the stored text.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_text_field', static fn( string $text ): string => html_entity_decode( $text, ENT_QUOTES | ENT_HTML5 ) );
+
+		$results = [];
+		foreach ( [
+			'allowed style'    => '&lt;span style=&quot;color:red&quot;&gt;Short&lt;/span&gt;',
+			'disallowed style' => '&lt;span style=&quot;behavior: url(example.htc)&quot;&gt;Short&lt;/span&gt;',
+			'plain'            => 'Fish &amp; chips',
+		] as $case => $description ) {
+			$result           = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $description ] ] );
+			$results[ $case ] = [ $result instanceof WP_Error ? $result->get_error_data() : 'saved', get_post_meta( 42, '_bricks_page_settings', true ) ];
+		}
+
+		self::assertSame(
+			[
+				'allowed style'    => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'seo_style' ], '' ],
+				'disallowed style' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], '' ],
+				'plain'            => [ 'saved', [ 'metaDescription' => 'Fish & chips' ] ],
+			],
+			$results
+		);
+	}
+
 	public function test_allows_inline_images_in_css(): void {
 		foreach ( [ 'png', 'jpeg', 'jpg', 'gif', 'webp', 'avif', 'svg+xml' ] as $type ) {
 			self::assertSame( 'executed', $this->ability->execute( [ 'css' => ".x { background: url('data:image/$type;base64,AAAA'); }" ] ), $type );

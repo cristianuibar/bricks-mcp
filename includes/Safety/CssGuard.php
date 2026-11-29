@@ -263,9 +263,10 @@ final class CssGuard {
 	 * Scan `bricks-mcp/update-seo` input with its plain-text SEO fields as the text the ability stores.
 	 *
 	 * The ability strips markup from these fields before storing them, so copied markup is
-	 * checked as the text that remains. Fields over the HTML size limit are scanned raw first, so
-	 * a styled one fails the size check before any field is copied, and the others are sanitized
-	 * one at a time. The ability itself still receives the raw input.
+	 * checked as the text that remains, and any style left in it is refused, as plain text cannot
+	 * hold one. Fields over the HTML size limit are scanned raw first, so a styled one fails the
+	 * size check before any field is copied, and the others are sanitized one at a time. The
+	 * ability itself still receives the raw input.
 	 *
 	 * @param mixed $input Normalized `bricks-mcp/update-seo` input.
 	 * @return \WP_Error|null
@@ -282,7 +283,7 @@ final class CssGuard {
 		foreach ( [ true, false ] as $oversized ) {
 			foreach ( $fields as $field ) {
 				if ( ( strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ) === $oversized ) {
-					$error = $this->scan_input( $oversized ? $seo[ $field ] : sanitize_text_field( $seo[ $field ] ), "seo.$field" );
+					$error = $oversized ? $this->scan_input( $seo[ $field ], "seo.$field" ) : $this->scan_html( sanitize_text_field( $seo[ $field ] ), "seo.$field", true );
 					if ( null !== $error ) {
 						return $error;
 					}
@@ -452,9 +453,10 @@ final class CssGuard {
 	 *
 	 * @param string $html String value.
 	 * @param string $path Input path.
+	 * @param bool   $plain_text Whether the string is plain text after sanitizing, so allowed styles are blocked too.
 	 * @return \WP_Error|null
 	 */
-	private function scan_html( string $html, string $path ): ?\WP_Error {
+	private function scan_html( string $html, string $path, bool $plain_text = false ): ?\WP_Error {
 		if ( ! $this->may_hold_style_markup( $html ) ) {
 			return null;
 		}
@@ -486,6 +488,9 @@ final class CssGuard {
 			foreach ( $xpath->query( $query ) as $index => $node ) {
 				// phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
 				$error = $this->check_css( $node->textContent, "$path.$type.$index" );
+				if ( null === $error && $plain_text ) {
+					$error = $this->unchecked_error( "$path.$type.$index", 'seo_style', __( 'a plain-text SEO field cannot hold styles after sanitizing.', 'bricks-mcp' ) );
+				}
 				if ( null !== $error ) {
 					return $error;
 				}
