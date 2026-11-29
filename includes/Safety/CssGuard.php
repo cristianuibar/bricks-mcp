@@ -212,6 +212,45 @@ final class CssGuard {
 	}
 
 	/**
+	 * Check a value `bricks-mcp/update-seo` is about to write to a meta row, after the meta sanitize filters.
+	 *
+	 * Every string in it is checked as sanitized SEO text, keyed below the path.
+	 *
+	 * @param mixed  $value Meta value as the database row gets it.
+	 * @param string $path Input path.
+	 * @return \WP_Error|null
+	 */
+	public static function check_seo_meta( mixed $value, string $path ): ?\WP_Error {
+		return Options::get()['css_guard'] ? ( new self() )->scan_seo_value( $value, $path ) : null;
+	}
+
+	/**
+	 * Check every string in a value as sanitized SEO text.
+	 *
+	 * @param mixed  $value Value.
+	 * @param string $path Input path.
+	 * @return \WP_Error|null
+	 */
+	private function scan_seo_value( mixed $value, string $path ): ?\WP_Error {
+		if ( is_string( $value ) ) {
+			return $this->scan_seo_text( $value, $path );
+		}
+
+		if ( ! is_array( $value ) && ! is_object( $value ) ) {
+			return null;
+		}
+
+		foreach ( (array) $value as $key => $child ) {
+			$error = $this->scan_seo_value( $child, "$path.$key" );
+			if ( null !== $error ) {
+				return $error;
+			}
+		}
+
+		return null;
+	}
+
+	/**
 	 * Check sanitized SEO text against the HTML size limit, styled or not, and for styles.
 	 *
 	 * @param string $text Sanitized text.

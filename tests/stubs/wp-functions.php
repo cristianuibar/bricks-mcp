@@ -331,6 +331,18 @@ if ( ! function_exists( 'add_filter' ) ) {
 	}
 }
 
+if ( ! function_exists( 'remove_filter' ) ) {
+	function remove_filter( string $hook_name, callable|string|array $callback, int $priority = 10 ): bool {
+		foreach ( $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ] ?? [] as $index => [ $registered ] ) {
+			if ( $registered === $callback ) {
+				unset( $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ][ $index ] );
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
 /**
  * Run the callbacks registered for a filter in priority order, as WP_Hook does.
  *

@@ -103,6 +103,13 @@ final class Content implements Module {
 		'twitterImage' => 'twitter_image',
 	];
 
+	/**
+	 * CSS guard error for an SEO meta value refused during the current update-seo write.
+	 *
+	 * @var \WP_Error|null
+	 */
+	private ?\WP_Error $blocked_seo_meta = null;
+
 	private const BRICKS_SEO_SETTINGS = [
 		'title'         => 'documentTitle',
 		'description'   => 'metaDescription',
@@ -554,7 +561,12 @@ final class Content implements Module {
 		$before      = $this->read_seo_fields( $post_id, $source );
 
 		if ( array() !== $writable ) {
-			$written = $this->write_seo_fields( $post_id, $source, $writable );
+			$this->blocked_seo_meta = null;
+			$written                = $this->write_seo_fields( $post_id, $source, $writable );
+
+			if ( null !== $this->blocked_seo_meta ) {
+				return $this->blocked_seo_meta;
+			}
 
 			if ( is_wp_error( $written ) ) {
 				return $written;
@@ -866,7 +878,7 @@ final class Content implements Module {
 		$ignored = [];
 
 		foreach ( self::SEO_META_KEYS[ $source ] as $field => $meta_key ) {
-			if ( array_key_exists( $field, $fields ) && ! $this->update_seo_meta( $post_id, $meta_key, $fields[ $field ] ) ) {
+			if ( array_key_exists( $field, $fields ) && ! $this->update_seo_meta( $post_id, $meta_key, $fields[ $field ], "seo.$field" ) ) {
 				$failed[] = $field;
 			}
 		}
@@ -913,13 +925,42 @@ final class Content implements Module {
 	 * so the stored value decides which it was. That false also keeps the request's meta cache, which is stale when another
 	 * request saved the same value after this one read it, so the stored value is read afresh.
 	 *
-	 * @param int    $post_id  Post ID; a revision keeps its own row.
-	 * @param string $meta_key Meta key.
-	 * @param mixed  $value    Value to store; slashed here because update_metadata() unslashes, which would drop literal backslashes.
-	 * @return bool Whether the row now holds the value.
+	 * Meta sanitize filters run inside update_metadata() and may change the value, so the CSS guard checks the value the
+	 * row gets after all of them, from the last short-circuit filter, and a refused value is not written.
+	 *
+	 * @param int         $post_id  Post ID; a revision keeps its own row.
+	 * @param string      $meta_key Meta key.
+	 * @param mixed       $value    Value to store; slashed here because update_metadata() unslashes, which would drop literal backslashes.
+	 * @param string|null $path     Input path for a CSS guard error; `seo.<meta key>` when null.
+	 * @return bool Whether the row now holds the value; false when the CSS guard refused it, with the error in $blocked_seo_meta.
 	 */
-	private function update_seo_meta( int $post_id, string $meta_key, mixed $value ): bool {
-		if ( false !== update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) ) ) {
+	private function update_seo_meta( int $post_id, string $meta_key, mixed $value, ?string $path = null ): bool {
+		$blocked = null;
+		$guard   = static function ( mixed $check, int $object_id, string $key, mixed $stored ) use ( $post_id, $meta_key, $path, &$blocked ): mixed {
+			if ( $object_id !== $post_id || $key !== $meta_key ) {
+				return $check;
+			}
+
+			$blocked = CssGuard::check_seo_meta( $stored, $path ?? "seo.$meta_key" );
+
+			return null === $blocked ? $check : false;
+		};
+
+		add_filter( 'update_post_metadata', $guard, PHP_INT_MAX, 4 );
+		add_filter( 'add_post_metadata', $guard, PHP_INT_MAX, 4 );
+		try {
+			$updated = update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) );
+		} finally {
+			remove_filter( 'update_post_metadata', $guard, PHP_INT_MAX );
+			remove_filter( 'add_post_metadata', $guard, PHP_INT_MAX );
+		}
+
+		if ( null !== $blocked ) {
+			$this->blocked_seo_meta ??= $blocked;
+			return false;
+		}
+
+		if ( false !== $updated ) {
 			return true;
 		}
 
@@ -1091,7 +1132,7 @@ final class Content implements Module {
 		}
 
 		if ( array() !== $slim ) {
-			if ( $this->update_seo_meta( $post_id, 'slim_seo', $slim ) ) {
+			if ( $this->update_seo_meta( $post_id, 'slim_seo', $slim, 'seo' ) ) {
 				return true;
 			}
 

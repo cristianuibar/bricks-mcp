@@ -143,11 +143,22 @@ if ( ! function_exists( 'wp_is_post_revision' ) ) {
 	}
 }
 
+if ( ! function_exists( 'sanitize_meta' ) ) {
+	function sanitize_meta( string $meta_key, mixed $meta_value, string $object_type, string $object_subtype = '' ): mixed {
+		return apply_filters( "sanitize_{$object_type}_meta_{$meta_key}", $meta_value, $meta_key, $object_type );
+	}
+}
+
 if ( ! function_exists( 'update_metadata' ) ) {
 	function update_metadata( string $meta_type, int $object_id, string $meta_key, mixed $meta_value, mixed $prev_value = '' ): int|bool {
-		// WordPress unslashes meta values before storing them.
-		$meta_value = wp_unslash( $meta_value );
-		$meta       = $GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ] ?? [];
+		// WordPress unslashes and sanitizes meta values, then lets a filter short-circuit the write, before storing them.
+		$passed_value = $meta_value;
+		$meta_value   = sanitize_meta( $meta_key, wp_unslash( $meta_value ), $meta_type );
+		$check        = apply_filters( "update_{$meta_type}_metadata", null, $object_id, $meta_key, $meta_value, $prev_value );
+		if ( null !== $check ) {
+			return (bool) $check;
+		}
+		$meta = $GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ] ?? [];
 		// Like WordPress, a value unchanged from the one in the request's meta cache returns false without a query.
 		$cached = is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ? ( $GLOBALS['_bricks_mcp_test_post_meta_cache'][ $object_id ] ?? $meta ) : $meta;
 		if ( array_key_exists( $meta_key, $cached ) && $cached[ $meta_key ] === $meta_value ) {
@@ -163,6 +174,12 @@ if ( ! function_exists( 'update_metadata' ) ) {
 		if ( array_key_exists( $meta_key, $meta ) ) {
 			$result = (bool) $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->postmeta, [ 'meta_value' => $meta_value ], array_diff_key( $data, [ 'meta_value' => true ] ) );
 		} else {
+			// add_metadata() unslashes and sanitizes the passed value again and runs its own short-circuit filter.
+			$data['meta_value'] = sanitize_meta( $meta_key, wp_unslash( $passed_value ), $meta_type );
+			$check              = apply_filters( "add_{$meta_type}_metadata", null, $object_id, $meta_key, $data['meta_value'], false );
+			if ( null !== $check ) {
+				return $check;
+			}
 			$result = $GLOBALS['wpdb']->insert( $GLOBALS['wpdb']->postmeta, $data ) ? $GLOBALS['wpdb']->insert_id : false;
 		}
 		if ( $result ) {
