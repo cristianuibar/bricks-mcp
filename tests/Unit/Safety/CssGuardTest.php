@@ -206,6 +206,11 @@ final class CssGuardTest extends TestCase {
 				'content',
 				'html_size',
 			],
+			'oversized HTML with styles after a bogus attribute' => [
+				[ 'content' => "<p \fx= title=\">\" style=\"color: red\">" . str_repeat( 'x', 1048576 ) . '</p>' ],
+				'content',
+				'html_size',
+			],
 			'stylesheet after nesting deeper than libxml parses' => [
 				[ 'content' => str_repeat( '<div>', 300 ) . '<style>@import "example.css";</style>' ],
 				'content',
@@ -367,6 +372,11 @@ final class CssGuardTest extends TestCase {
 			'<p/title=">" style="color: red">Example</p>',
 			'<p title="a"b=">" style="color: red">Example</p>',
 			'<p title="unclosed>Example</p> Style guide',
+			"<p \fx= title=\">\" style=\"color: red\">Example</p>",
+			"<p title=\"a\"\fx= title='>' style=\"color: red\">Example</p>",
+			'<p \\= title=">" style="color: red">Example</p>',
+			'<p #x="a" title=">" style="color: red">Example</p>',
+			'<p data-' . str_repeat( 'a', 95 ) . '1= title=">" style="color: red">Example</p>',
 			'<!-- <a title=" --><p title=">" style="color: red">Example</p>',
 			'<a href="https://example.com">Docs</a> <p style="color: red">Example</p>',
 		] as $html ) {
