@@ -110,8 +110,11 @@ final class WorkflowsTest extends TestCase {
 		foreach ( $expected as $name => [ $properties, $required ] ) {
 			$ability = wp_get_ability( $name );
 			$this->assertNotNull( $ability, $name );
-			$this->assertTrue( $ability->get_meta()['public'], $name );
-			$this->assertSame( 'prompt', $ability->get_meta()['mcp']['type'], $name );
+			$meta = $ability->get_meta();
+			$this->assertTrue( $meta['public'], $name );
+			// The MCP Adapter exposes an ability when meta.mcp.public, or else meta.public, is true.
+			$this->assertTrue( (bool) ( $meta['mcp']['public'] ?? $meta['public'] ), $name . ' is hidden from the MCP Adapter.' );
+			$this->assertSame( 'prompt', $meta['mcp']['type'], $name );
 
 			$schema = $ability->get_args()['input_schema'];
 			$this->assertSame( $properties, array_keys( $schema['properties'] ), $name );
