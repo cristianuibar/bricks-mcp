@@ -153,11 +153,11 @@ final class CssGuard {
 	 * Scan `bricks-mcp/update-seo` input with its plain-text SEO fields as the text the ability stores.
 	 *
 	 * The ability strips markup from these fields before storing them, so copied markup is
-	 * checked as the text that remains. Fields over the HTML size limit are scanned raw first, so
-	 * a styled one fails the size check before any field is copied. Then every field is sanitized
-	 * and checked one at a time, as a `sanitize_text_field` filter may decode or expand an accepted
-	 * value into styled HTML or text over the limit. The ability itself still receives the raw
-	 * input and checks the text it stores with check_seo_text().
+	 * checked as the text that remains. Fields over the HTML size limit are scanned raw first, and
+	 * then the rest of the input, so styled oversized HTML fails the size check before any field is
+	 * copied. Then every field is sanitized and checked one at a time, as a `sanitize_text_field`
+	 * filter may decode or expand an accepted value into styled HTML or text over the limit. The
+	 * ability itself still receives the raw input and checks the text it stores with check_seo_text().
 	 *
 	 * @param mixed $input Normalized `bricks-mcp/update-seo` input.
 	 * @return \WP_Error|null
@@ -171,19 +171,27 @@ final class CssGuard {
 
 		$seo    = (array) $seo;
 		$fields = array_filter( Content::SEO_TEXT_FIELDS, static fn( string $field ): bool => is_string( $seo[ $field ] ?? null ) );
-		foreach ( [ true, false ] as $raw ) {
-			foreach ( $fields as $field ) {
-				if ( ! $raw || strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ) {
-					$error = $raw ? $this->scan_input( $seo[ $field ], "seo.$field" ) : $this->scan_seo_text( sanitize_text_field( $seo[ $field ] ), "seo.$field" );
-					if ( null !== $error ) {
-						return $error;
-					}
-				}
+		foreach ( $fields as $field ) {
+			$error = strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ? $this->scan_input( $seo[ $field ], "seo.$field" ) : null;
+			if ( null !== $error ) {
+				return $error;
 			}
 		}
 
 		// Replaced rather than assigned, so a caller's reference to `seo` is left as it was.
-		return $this->scan_input( array_replace( $input, [ 'seo' => array_diff_key( $seo, array_flip( $fields ) ) ] ) );
+		$error = $this->scan_input( array_replace( $input, [ 'seo' => array_diff_key( $seo, array_flip( $fields ) ) ] ) );
+		if ( null !== $error ) {
+			return $error;
+		}
+
+		foreach ( $fields as $field ) {
+			$error = $this->scan_seo_text( sanitize_text_field( $seo[ $field ] ), "seo.$field" );
+			if ( null !== $error ) {
+				return $error;
+			}
+		}
+
+		return null;
 	}
 
 	/**

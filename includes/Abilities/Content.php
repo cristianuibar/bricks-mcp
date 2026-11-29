@@ -1341,14 +1341,21 @@ final class Content implements Module {
 			$settings[ self::BRICKS_ROBOTS_SETTING ] = array() === $robots ? null : $robots;
 		}
 
-		// Only the SEO text settings written here are checked in the saved page settings, which hold other settings too.
-		$text   = array_intersect_key( self::BRICKS_SEO_SETTINGS, $fields );
+		// The SEO text settings the save changes are checked, written or changed by a sanitizer, so ones stored before do not block it.
+		$before = $this->bricks_page_settings( $post_id );
 		$result = $this->guard_seo_meta(
 			$post_id,
 			defined( 'BRICKS_DB_PAGE_SETTINGS' ) ? BRICKS_DB_PAGE_SETTINGS : '_bricks_page_settings',
-			static function ( mixed $stored ) use ( $text ): ?\WP_Error {
-				$stored = (array) $stored;
-				return CssGuard::check_seo_meta( array_map( static fn( string $setting ): mixed => $stored[ $setting ] ?? null, $text ), 'seo' );
+			static function ( mixed $stored ) use ( $before ): ?\WP_Error {
+				$stored  = (array) $stored;
+				$changed = [];
+				foreach ( self::BRICKS_SEO_SETTINGS as $field => $setting ) {
+					if ( ( $stored[ $setting ] ?? null ) !== ( $before[ $setting ] ?? null ) ) {
+						$changed[ $field ] = $stored[ $setting ] ?? null;
+					}
+				}
+
+				return CssGuard::check_seo_meta( $changed, 'seo' );
 			},
 			static fn(): mixed => Access::run_bricks_ability(
 				'bricks/set-page-settings',

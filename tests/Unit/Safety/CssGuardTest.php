@@ -461,14 +461,45 @@ final class CssGuardTest extends TestCase {
 			$results[ $case ] = [ $result instanceof WP_Error ? $result->get_error_data() : 'saved', get_post_meta( 42, '_bricks_page_settings', true ) ];
 		}
 
+		// A title-only save, while the sanitizer expands the stored meta description it re-saves.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = false;
+		update_post_meta( 42, '_bricks_page_settings', [ 'metaDescription' => '[summary]' ] );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$result                                  = $ability->execute( [ 'postId' => 42, 'seo' => [ 'title' => 'New title' ] ] );
+		$results['sibling expanded']             = [ $result instanceof WP_Error ? $result->get_error_data() : 'saved', get_post_meta( 42, '_bricks_page_settings', true ) ];
+
 		self::assertSame(
 			[
 				'expanded past the limit'        => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], [ 'sharingTitle' => $styled ] ],
 				'decoded into a style attribute' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], [ 'sharingTitle' => $styled ] ],
 				'plain after decoding'           => [ 'saved', [ 'metaDescription' => 'Fish & chips', 'sharingTitle' => $styled ] ],
+				'sibling expanded'               => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], [ 'metaDescription' => '[summary]' ] ],
 			],
 			$results
 		);
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_blocks_oversized_styled_seo_input_before_sanitizing_text_fields_when_memory_is_short(): void {
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
+		$input   = [
+			'postId' => 42,
+			'seo'    => [
+				'title'     => ' ' . str_repeat( 'x', 4194304 ) . ' ',
+				'canonical' => '<p style="color: red">' . str_repeat( 'x', 4194304 ) . '</p>',
+			],
+		];
+		$limit   = ini_get( 'memory_limit' );
+		self::assertNotFalse( ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + 2097152 ) ) );
+		try {
+			$result = $ability->execute( $input );
+		} finally {
+			ini_set( 'memory_limit', $limit );
+		}
+
+		self::assertInstanceOf( WP_Error::class, $result );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.canonical', 'pattern' => 'html_size' ], $result->get_error_data() );
 	}
 
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {
