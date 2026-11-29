@@ -422,49 +422,6 @@ if ( ! class_exists( 'wpdb' ) ) {
 	}
 }
 
-if ( ! class_exists( 'WP_Upgrader' ) ) {
-	/**
-	 * WP_Upgrader stub with core's create_lock() and release_lock() on the in-memory options.
-	 */
-	class WP_Upgrader {
-		/**
-		 * Take a lock, as core does: only the request that inserts the lock option holds it, and a lock older than the
-		 * timeout is released and taken again.
-		 *
-		 * @param string   $lock_name       Lock name.
-		 * @param int|null $release_timeout Seconds after which the lock is released.
-		 * @return bool
-		 */
-		public static function create_lock( $lock_name, $release_timeout = null ) {
-			if ( ! $release_timeout ) {
-				$release_timeout = 3600;
-			}
-			$lock_option = $lock_name . '.lock';
-			// Core's INSERT IGNORE adds no row when the option exists.
-			if ( ! array_key_exists( $lock_option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
-				$GLOBALS['_bricks_mcp_test_options'][ $lock_option ] = time();
-				return true;
-			}
-			$lock_result = get_option( $lock_option );
-			if ( ! $lock_result || $lock_result > ( time() - $release_timeout ) ) {
-				return false;
-			}
-			self::release_lock( $lock_name );
-			return self::create_lock( $lock_name, $release_timeout );
-		}
-
-		/**
-		 * Release a lock.
-		 *
-		 * @param string $lock_name Lock name.
-		 * @return bool
-		 */
-		public static function release_lock( $lock_name ) {
-			return delete_option( $lock_name . '.lock' );
-		}
-	}
-}
-
 if ( ! isset( $GLOBALS['wpdb'] ) ) {
 	$GLOBALS['wpdb'] = new wpdb();
 }

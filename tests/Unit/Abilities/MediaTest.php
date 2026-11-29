@@ -304,7 +304,7 @@ final class MediaTest extends TestCase {
 		unset( $GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] );
 
 		// An editor still gets the attachment as it is when its credit does not persist.
-		foreach ( [ [ '_unsplash_photographer' ], [ '_unsplash_photographer_url' ] ] as $failing_keys ) {
+		foreach ( [ [ '_unsplash_credit' ] ] as $failing_keys ) {
 			$label = implode( ',', $failing_keys );
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = $failing_keys;
 			$unsaved = $import();
@@ -653,59 +653,155 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
-	 * Unfinished and legacy attachments a retry completes while another editor completes them too.
+	 * Races between a retry that completes an Unsplash attachment's credit and another editor's import of the photo:
+	 * when the other import runs, whether this retry's credit write fails, and the credit a later import returns.
 	 *
-	 * @return array<string, array{0: array<string, string>}>
+	 * @return array<string, array{0: string, 1: bool, 2: string, 3: string}>
 	 */
-	public static function attachments_completed_concurrently(): array {
+	public static function concurrent_credit_writes(): array {
+		$other = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+		$own   = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
+
 		return [
-			'unfinished import' => [
-				[
-					'_unsplash_photo_id'            => 'dup_99',
-					'_unsplash_attribution_pending' => '1',
-				],
-			],
-			'legacy import'     => [
-				[
-					'_unsplash_photo_id' => 'dup_99',
-					'_wp_attached_file'  => '2024/05/photo-1506744038136-46273834b3fb.jpg',
-				],
-			],
+			'other import during the request, write fails'      => [ 'during the request', true, 'Pat Lee', $other ],
+			'other import before the credit write, which fails' => [ 'before the credit write', true, 'Pat Lee', $other ],
+			'other import before the credit write, which saves' => [ 'before the credit write', false, 'Pat', $own ],
+			'other import as the credit write fails'            => [ 'as the credit write fails', true, 'Pat Lee', $other ],
+			'other import after the credit write'               => [ 'before the separate rows', false, 'Pat', $own ],
 		];
 	}
 
 	/**
-	 * A retry whose credit URL does not persist, while another editor completes the credit, never reports success with
-	 * its own name beside that editor's URL (#426): a credit saved during the Unsplash request is returned as it is
-	 * without this retry's name written over it, one saved before this retry takes its credit lock is kept, and an import
-	 * running while this retry holds the lock saves nothing beside this retry's partial credit.
+	 * A retry and another editor's import of the photo, racing to save its credit, leave one import's whole credit,
+	 * never this retry's name beside the other's URL (#426), for an unfinished and a legacy import.
 	 *
-	 * @param array<string, string> $meta Attachment meta before the retry.
+	 * @param string $when        When the other import runs, relative to this retry.
+	 * @param bool   $write_fails Whether this retry's credit write fails.
+	 * @param string $name        Photographer name a later import returns.
+	 * @param string $url         Photographer URL a later import returns.
 	 * @return void
 	 */
-	#[DataProvider( 'attachments_completed_concurrently' )]
-	public function test_import_unsplash_failed_credit_write_does_not_mix_concurrent_credit( array $meta ): void {
+	#[DataProvider( 'concurrent_credit_writes' )]
+	public function test_import_unsplash_concurrent_credit_writes_leave_a_whole_credit( string $when, bool $write_fails, string $name, string $url ): void {
 		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
-		$other_url                         = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
 		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
-		$complete = static function (): void {
-			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_photographer']     = 'Pat Lee';
-			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_photographer_url'] = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
-			unset( $GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_attribution_pending'] );
-		};
-		$during_request = true;
-		$requested      = false;
-		$user           = [
+		foreach ( [ 'unfinished' => [ '_unsplash_attribution_pending' => '1' ], 'legacy' => [ '_wp_attached_file' => '2024/05/photo-1506744038136-46273834b3fb.jpg' ] ] as $import => $meta ) {
+			bricks_mcp_test_add_post(
+				[
+					'ID'          => 42,
+					'post_type'   => 'attachment',
+					'post_status' => 'inherit',
+				],
+				[
+					'_unsplash_photo_id'     => 'dup_99',
+					'_unsplash_photographer' => 'Old Name',
+				] + $meta
+			);
+			$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+			$user                                        = [
+				'name'  => 'Pat',
+				'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+			];
+			$other_ran                                   = false;
+			// The other editor's import gets Pat Lee from Unsplash, and its own writes persist.
+			$other_import = static function () use ( &$user, &$other_ran ): void {
+				if ( $other_ran ) {
+					return;
+				}
+				$other_ran = true;
+				$own_user  = $user;
+				$fail      = $GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'];
+				$user      = [
+					'name'  => 'Pat Lee',
+					'links' => [ 'html' => 'https://unsplash.com/@patlee' ],
+				];
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+				wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = $fail;
+				$user = $own_user;
+			};
+			$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$user, $when, $other_import ): array {
+				$body = (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => $user,
+					]
+				);
+				if ( 'during the request' === $when ) {
+					$other_import();
+				}
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'content-type' => 'application/json' ],
+					'body'     => $body,
+				];
+			};
+			// This retry's credit write fails, in this release the combined row and in earlier ones the URL row saved last.
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']   = $write_fails ? [ '_unsplash_credit', '_unsplash_photographer_url' ] : false;
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta'] = match ( $when ) {
+				'before the credit write'  => [
+					'_unsplash_credit'       => $other_import,
+					'_unsplash_photographer' => $other_import,
+				],
+				'before the separate rows' => [ '_unsplash_photographer' => $other_import ],
+				default                    => [],
+			};
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = 'as the credit write fails' === $when ? $other_import : null;
+
+			$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+			$this->assertTrue( $other_ran, $import );
+			if ( $result instanceof \WP_Error ) {
+				// Only an unfinished import whose credit write failed reports it; it may then carry another's credit.
+				$this->assertTrue( 'unfinished' === $import && $write_fails, $import );
+				$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $result->get_error_code(), $import );
+			} else {
+				$this->assertSame( [ $name, $url ], [ $result['photographer'], $result['photographerUrl'] ], $import );
+			}
+
+			// A later import returns the saved credit as it is, whole.
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = false;
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']  = [];
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = null;
+			$GLOBALS['_bricks_mcp_test_media_http_handler']             = static fn(): array => [
+				'response' => [ 'code' => 503 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => 'unavailable',
+			];
+			$later = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+			$this->assertIsArray( $later, $import );
+			$this->assertTrue( $later['duplicate'], $import );
+			$this->assertSame( [ $name, $url ], [ $later['photographer'], $later['photographerUrl'] ], $import );
+		}
+	}
+
+	/**
+	 * A failed credit write leaves no name of its own behind, so a retry whose Unsplash response has no name does not
+	 * save that failed attempt's name with its URL (#426).
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_nameless_retry_does_not_save_a_failed_attempts_name(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']   = [ 42 ];
+		$user                                           = [
 			'name'  => 'Pat',
 			'links' => [ 'html' => 'https://unsplash.com/@pat' ],
 		];
-		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$during_request, &$requested, &$user, $complete ): array {
-			$requested = true;
-			if ( $during_request ) {
-				$complete();
-			}
-
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$user ): array {
 			return [
 				'response' => [ 'code' => 200 ],
 				'headers'  => [ 'content-type' => 'application/json' ],
@@ -717,121 +813,72 @@ final class MediaTest extends TestCase {
 				),
 			];
 		};
-		$add_attachment = static fn() => bricks_mcp_test_add_post(
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+		$failed = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertInstanceOf( \WP_Error::class, $failed );
+		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $failed->get_error_code() );
+
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+		$user    = [ 'links' => [ 'html' => 'https://unsplash.com/@patlee' ] ];
+		$retried = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $retried );
+		$this->assertNull( $retried['photographer'] );
+		$this->assertSame( 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral', $retried['photographerUrl'] );
+	}
+
+	/**
+	 * The combined row is the credit: once it is saved, the import is complete even when the separate rows that earlier
+	 * releases read do not persist, and a later import returns that credit (#426).
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_credit_is_complete_without_its_separate_rows(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
 			[
 				'ID'          => 42,
 				'post_type'   => 'attachment',
 				'post_status' => 'inherit',
 			],
-			$meta + [ '_unsplash_photographer' => 'Old Name' ]
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
 		);
-
-		$add_attachment();
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
-
-		$this->assertIsArray( $result );
-		$this->assertSame( 42, $result['attachmentId'] );
-		$this->assertTrue( $result['duplicate'] );
-		$this->assertSame( 'Pat Lee', $result['photographer'] );
-		$this->assertSame( $other_url, $result['photographerUrl'] );
-		$this->assertSame( 'Pat Lee', get_post_meta( 42, '_unsplash_photographer', true ) );
-
-		// After the request, another editor's import of the photo runs before this retry takes the lock, saving a whole
-		// credit that is kept, or while this retry writes its credit, before its name write or as its URL write fails. The
-		// latter waits for the lock rather than save a name or URL beside this retry's, so no mixed credit is stored.
-		$pending_import = isset( $meta['_unsplash_attribution_pending'] );
-		$patlee         = [
-			'name'  => 'Pat Lee',
-			'links' => [ 'html' => 'https://unsplash.com/@patlee' ],
-		];
-		$races          = [
-			'credit saved before the lock'                 => [ 'Old Name', $patlee, 'before the lock' ],
-			'other import before the name write'           => [ 'Old Name', $patlee, 'before the name write' ],
-			'other import before the name write, no name'  => [ '', $patlee, 'before the name write' ],
-			'same display name before the name write'      => [ 'Old Name', [ 'name' => 'Pat' ] + $patlee, 'before the name write' ],
-			'other import as the URL write fails'          => [ 'Old Name', $patlee, 'as the URL write fails' ],
-		];
-		foreach ( $races as $label => [ $saved_name, $other_user, $when ] ) {
-			$during_request = false;
-			$requested      = false;
-			$user           = [
-				'name'  => 'Pat',
-				'links' => [ 'html' => 'https://unsplash.com/@pat' ],
-			];
-			$other_result   = null;
-			bricks_mcp_test_add_post(
+		$GLOBALS['_bricks_mcp_test_get_posts_return']   = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
 				[
-					'ID'          => 42,
-					'post_type'   => 'attachment',
-					'post_status' => 'inherit',
-				],
-				$meta + ( '' !== $saved_name ? [ '_unsplash_photographer' => $saved_name ] : [] )
-			);
-			$GLOBALS['_bricks_mcp_test_post_meta_cache']             = [];
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
-			// The other import's own writes persist; only this retry's URL write fails.
-			$other_import = static function () use ( &$user, &$other_result, $other_user ): void {
-				$user = $other_user;
-				$fail = $GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'];
-				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
-				$other_result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
-				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = $fail;
-			};
-			$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = static function () use ( &$requested, $when, $other_user ): bool {
-				if ( $requested && 'before the lock' === $when ) {
-					$requested = false;
-					$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_photographer']     = $other_user['name'];
-					$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_photographer_url'] = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
-					unset( $GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_attribution_pending'] );
-				}
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat',
+						'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+					],
+				]
+			),
+		];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer', '_unsplash_photographer_url' ];
+		$completed = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 
-				return true;
-			};
-			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']  = 'before the name write' === $when ? [ '_unsplash_photographer' => $other_import ] : [];
-			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = 'as the URL write fails' === $when ? $other_import : null;
-			$late = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertIsArray( $completed );
+		$this->assertFalse( $completed['duplicate'] );
+		$this->assertSame( [ 'Pat', 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral' ], [ $completed['photographer'], $completed['photographerUrl'] ] );
 
-			if ( 'before the lock' === $when ) {
-				$this->assertIsArray( $late, $label );
-				$this->assertSame( 'Pat Lee', $late['photographer'], $label );
-				$this->assertSame( $other_url, $late['photographerUrl'], $label );
-				$this->assertSame( 'Pat Lee', get_post_meta( 42, '_unsplash_photographer', true ), $label );
-				$this->assertSame( $other_url, get_post_meta( 42, '_unsplash_photographer_url', true ), $label );
-				continue;
-			}
+		// A later import, while Unsplash is unavailable, returns the saved credit rather than an unfinished import.
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 503 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => 'unavailable',
+		];
+		$later = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
 
-			// The other import found the credit being saved: an unfinished import fails for it, a legacy one is returned
-			// as it is. This retry's own URL write failed, so its name is stored without a URL, which no retry accepts.
-			if ( $pending_import ) {
-				$this->assertInstanceOf( \WP_Error::class, $other_result, $label );
-				$this->assertSame( 'bricks_mcp_unsplash_credit_busy', $other_result->get_error_code(), $label );
-				$this->assertSame( 409, $other_result->get_error_data()['status'], $label );
-				$this->assertInstanceOf( \WP_Error::class, $late, $label );
-				$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $late->get_error_code(), $label );
-			} else {
-				$this->assertIsArray( $other_result, $label );
-				$this->assertNull( $other_result['photographerUrl'], $label );
-				$this->assertIsArray( $late, $label );
-				$this->assertNull( $late['photographer'], $label );
-				$this->assertNull( $late['photographerUrl'], $label );
-			}
-			$this->assertSame( 'Pat', get_post_meta( 42, '_unsplash_photographer', true ), $label );
-			$this->assertSame( '', get_post_meta( 42, '_unsplash_photographer_url', true ), $label );
-
-			// The next import, whose writes persist, saves the whole credit from Unsplash.
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = false;
-			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = null;
-			$user    = $other_user;
-			$retried = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
-
-			$this->assertIsArray( $retried, $label );
-			$this->assertSame( 42, $retried['attachmentId'], $label );
-			$this->assertSame( $other_user['name'], $retried['photographer'], $label );
-			$this->assertSame( $other_url, $retried['photographerUrl'], $label );
-			$this->assertSame( $other_user['name'], get_post_meta( 42, '_unsplash_photographer', true ), $label );
-			$this->assertSame( $other_url, get_post_meta( 42, '_unsplash_photographer_url', true ), $label );
-		}
+		$this->assertIsArray( $later );
+		$this->assertTrue( $later['duplicate'] );
+		$this->assertSame( [ 'Pat', 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral' ], [ $later['photographer'], $later['photographerUrl'] ] );
 	}
 
 	/**
@@ -1608,7 +1655,7 @@ final class MediaTest extends TestCase {
 		foreach ( [ false, 'after_meta' ] as $delete_fail ) {
 			$label = (string) wp_json_encode( $delete_fail );
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 			$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = $delete_fail;
 			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail']  = static function ( int $upload_id ): void {
 				update_post_meta( 15, '_thumbnail_id', $upload_id );
@@ -1709,36 +1756,51 @@ final class MediaTest extends TestCase {
 		$this->assertSame( 'photo_77', get_post_meta( $concurrent['attachmentId'], '_unsplash_photo_id', true ) );
 		$this->assertSame( 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral', $concurrent['photographerUrl'] );
 
-		// An editor's retry that runs as the attribution write fails finds the credit being saved and fails rather than
-		// save its own beside it (#426). The unfinished upload stays, and the next retry, which sees the photographer
-		// renamed, completes it: a failed import never deletes an attachment that a retry may return.
-		$clear_attachments();
-		$concurrent = null;
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']   = [ '_unsplash_photographer' ];
-		$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = static function () use ( $import, &$concurrent ): void {
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
-			$concurrent = $import();
-		};
-		$cleaned = $import();
-		$this->assertInstanceOf( \WP_Error::class, $cleaned );
-		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $cleaned->get_error_code() );
-		$this->assertInstanceOf( \WP_Error::class, $concurrent );
-		$this->assertSame( 'bricks_mcp_unsplash_credit_busy', $concurrent->get_error_code() );
-		$photographer = 'Pat Lee';
-		$retried      = $import();
-		$this->assertIsArray( $retried );
-		$this->assertSame( $cleaned->get_error_data()['attachmentId'], $retried['attachmentId'] );
-		$this->assertSame( [ $retried['attachmentId'] ], $attachment_ids() );
-		$this->assertSame( 15, get_post( $retried['attachmentId'] )->post_parent );
-		$this->assertSame( 'Pat Lee', get_post_meta( $retried['attachmentId'], '_unsplash_photographer', true ) );
-		$photographer = 'Pat';
+		// An editor's retry that runs just before or as the attribution write fails, and sees the photographer renamed,
+		// completes the unfinished upload, which stays: a failed import never deletes an attachment that a retry has
+		// returned, and its failed write leaves the retry's whole credit, not its own name beside the retry's URL (#426).
+		foreach ( [ 'before the write', 'as the write fails' ] as $when ) {
+			$clear_attachments();
+			$concurrent = null;
+			$retry      = static function () use ( $import, &$concurrent, &$photographer ): void {
+				if ( null !== $concurrent ) {
+					return;
+				}
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+				$photographer = 'Pat Lee';
+				$concurrent   = $import();
+				$photographer = 'Pat';
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+			};
+			// This import's credit write fails, in this release the combined row and in earlier ones the URL row.
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']  = 'before the write' === $when ? [
+				'_unsplash_credit'       => $retry,
+				'_unsplash_photographer' => $retry,
+			] : [];
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = 'as the write fails' === $when ? $retry : null;
+			$cleaned = $import();
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = false;
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']  = [];
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = null;
+			$this->assertInstanceOf( \WP_Error::class, $cleaned, $when );
+			$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $cleaned->get_error_code(), $when );
+			$this->assertIsArray( $concurrent, $when );
+			$this->assertSame( $cleaned->get_error_data()['attachmentId'], $concurrent['attachmentId'], $when );
+			$this->assertSame( [ $concurrent['attachmentId'] ], $attachment_ids(), $when );
+			$this->assertSame( 15, get_post( $concurrent['attachmentId'] )->post_parent, $when );
+			$this->assertSame( 'Pat Lee', $concurrent['photographer'], $when );
+			$duplicate = $import();
+			$this->assertSame( $concurrent['attachmentId'], $duplicate['attachmentId'], $when );
+			$this->assertSame( [ 'Pat Lee', $concurrent['photographerUrl'] ], [ $duplicate['photographer'], $duplicate['photographerUrl'] ], $when );
+		}
 
 		// When the photographer URL write fails, the upload is kept with its photo ID, and a retry completes it
 		// instead of uploading a second one. No cleanup delete runs that could strip its meta and then fail, and
 		// a photo ID that WordPress's file name sanitizing would alter is found the same way.
 		foreach ( [ 'photo_77', '-photo_77' ] as $photo_id ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 			$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 			$kept_error = $import( $photo_id );
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $photo_id );
@@ -1782,7 +1844,7 @@ final class MediaTest extends TestCase {
 
 		// A rejected pending mark does not hide the upload: with deletion refused, a retry returns the same attachment
 		// instead of uploading a second one, with its attribution completed. Alone, the mark failure does not fail the import.
-		foreach ( [ [ '_unsplash_attribution_pending' ], [ '_unsplash_attribution_pending', '_unsplash_photographer_url' ] ] as $failing_keys ) {
+		foreach ( [ [ '_unsplash_attribution_pending' ], [ '_unsplash_attribution_pending', '_unsplash_credit' ] ] as $failing_keys ) {
 			$label = (string) wp_json_encode( $failing_keys );
 			$clear_attachments();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = $failing_keys;
@@ -1841,7 +1903,7 @@ final class MediaTest extends TestCase {
 		foreach ( [ 'fresh', 'retry' ] as $completion ) {
 			$clear_attachments();
 			if ( 'retry' === $completion ) {
-				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 				$this->assertInstanceOf( \WP_Error::class, $import(), $completion );
 				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			}
@@ -1873,7 +1935,7 @@ final class MediaTest extends TestCase {
 		// Another retry that completes the kept upload while this retry waits on Unsplash leaves one attachment:
 		// this retry returns the repaired upload instead of uploading a second one.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 		$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = false;
@@ -1896,7 +1958,7 @@ final class MediaTest extends TestCase {
 		// Photo IDs are case-sensitive. Newer imports of case variants of the photo ID do not hide the kept upload from
 		// its retry, and an import of another case variant uploads its own attachment instead of returning one of them.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 		$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = false;
@@ -1942,7 +2004,7 @@ final class MediaTest extends TestCase {
 		// A kept upload that an editor trashes before the retry is not returned as the import: WordPress purges
 		// trashed media later, so the retry uploads an attachment of its own, which outlives the purge.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 		$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = false;
@@ -1969,7 +2031,7 @@ final class MediaTest extends TestCase {
 		// author who could read it: the retry uploads an attachment of its own, credited and attached to its post.
 		foreach ( [ 'editor', 'reader' ] as $retrier ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 			$kept_error = $import();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $retrier );
@@ -1994,9 +2056,9 @@ final class MediaTest extends TestCase {
 		// When another import uploads the photo again after the kept upload is deleted, while the retry waits on Unsplash,
 		// the retry returns that replacement rather than upload a second one: as it is once credited, completed by this
 		// retry while its own attribution is unfinished.
-		foreach ( [ 'credited' => false, 'unfinished' => [ '_unsplash_photographer_url' ] ] as $replacement => $failing_keys ) {
+		foreach ( [ 'credited' => false, 'unfinished' => [ '_unsplash_credit' ] ] as $replacement => $failing_keys ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 			$kept_error = $import();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $replacement );
@@ -2132,7 +2194,7 @@ final class MediaTest extends TestCase {
 		// A credited replacement that an editor attaches to a post this caller cannot read is not shown to the caller, nor
 		// uploaded again: the retry is refused.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$this->assertInstanceOf( \WP_Error::class, $kept_error );
@@ -2158,7 +2220,7 @@ final class MediaTest extends TestCase {
 		// The same holds when the caller can read only attachments on public posts and an editor makes the target post,
 		// which this request cached as public, private and imports the credited replacement onto it meanwhile.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$this->assertInstanceOf( \WP_Error::class, $kept_error );
@@ -2200,7 +2262,7 @@ final class MediaTest extends TestCase {
 				'post_parent' => 15,
 			]
 		);
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$this->assertInstanceOf( \WP_Error::class, $kept_error );
