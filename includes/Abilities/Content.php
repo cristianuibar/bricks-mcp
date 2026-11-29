@@ -925,9 +925,6 @@ final class Content implements Module {
 	 * so the stored value decides which it was. That false also keeps the request's meta cache, which is stale when another
 	 * request saved the same value after this one read it, so the stored value is read afresh.
 	 *
-	 * Meta sanitize filters run inside update_metadata() and may change the value, so the CSS guard checks the value the
-	 * row gets after all of them, from the last short-circuit filter, and a refused value is not written.
-	 *
 	 * @param int         $post_id  Post ID; a revision keeps its own row.
 	 * @param string      $meta_key Meta key.
 	 * @param mixed       $value    Value to store; slashed here because update_metadata() unslashes, which would drop literal backslashes.
@@ -935,28 +932,14 @@ final class Content implements Module {
 	 * @return bool Whether the row now holds the value; false when the CSS guard refused it, with the error in $blocked_seo_meta.
 	 */
 	private function update_seo_meta( int $post_id, string $meta_key, mixed $value, ?string $path = null ): bool {
-		$blocked = null;
-		$guard   = static function ( mixed $check, int $object_id, string $key, mixed $stored ) use ( $post_id, $meta_key, $path, &$blocked ): mixed {
-			if ( $object_id !== $post_id || $key !== $meta_key ) {
-				return $check;
-			}
+		$updated = $this->guard_seo_meta(
+			$post_id,
+			$meta_key,
+			static fn( mixed $stored ): ?\WP_Error => CssGuard::check_seo_meta( $stored, $path ?? "seo.$meta_key" ),
+			static fn(): int|bool => update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) )
+		);
 
-			$blocked = CssGuard::check_seo_meta( $stored, $path ?? "seo.$meta_key" );
-
-			return null === $blocked ? $check : false;
-		};
-
-		add_filter( 'update_post_metadata', $guard, PHP_INT_MAX, 4 );
-		add_filter( 'add_post_metadata', $guard, PHP_INT_MAX, 4 );
-		try {
-			$updated = update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) );
-		} finally {
-			remove_filter( 'update_post_metadata', $guard, PHP_INT_MAX );
-			remove_filter( 'add_post_metadata', $guard, PHP_INT_MAX );
-		}
-
-		if ( null !== $blocked ) {
-			$this->blocked_seo_meta ??= $blocked;
+		if ( null === $updated ) {
 			return false;
 		}
 
@@ -967,6 +950,50 @@ final class Content implements Module {
 		wp_cache_delete( $post_id, 'post_meta' );
 
 		return (string) maybe_serialize( get_post_meta( $post_id, $meta_key, true ) ) === (string) maybe_serialize( $value );
+	}
+
+	/**
+	 * Run a write with the CSS guard checking the value a post meta row gets.
+	 *
+	 * Meta sanitize filters run inside update_metadata() and add_metadata() and may change the value, so the guard checks
+	 * it from the last short-circuit filter, after all of them, and a refused value is not written. A post meta write to a
+	 * revision lands on its parent, so both are matched.
+	 *
+	 * @param int      $post_id  Post ID.
+	 * @param string   $meta_key Meta key.
+	 * @param callable $check    Returns the CSS guard error for the value the row gets, or null.
+	 * @param callable $write    Write that saves the row.
+	 * @return mixed The write's result, or null when the guard refused a value, with the error in $blocked_seo_meta.
+	 */
+	private function guard_seo_meta( int $post_id, string $meta_key, callable $check, callable $write ): mixed {
+		$blocked = null;
+		$targets = [ $post_id, (int) wp_is_post_revision( $post_id ) ];
+		$guard   = static function ( mixed $short_circuit, int $object_id, string $key, mixed $stored ) use ( $targets, $meta_key, $check, &$blocked ): mixed {
+			if ( ! in_array( $object_id, $targets, true ) || $key !== $meta_key ) {
+				return $short_circuit;
+			}
+
+			$error     = $check( $stored );
+			$blocked ??= $error;
+
+			return null === $error ? $short_circuit : false;
+		};
+
+		add_filter( 'update_post_metadata', $guard, PHP_INT_MAX, 4 );
+		add_filter( 'add_post_metadata', $guard, PHP_INT_MAX, 4 );
+		try {
+			$result = $write();
+		} finally {
+			remove_filter( 'update_post_metadata', $guard, PHP_INT_MAX );
+			remove_filter( 'add_post_metadata', $guard, PHP_INT_MAX );
+		}
+
+		if ( null !== $blocked ) {
+			$this->blocked_seo_meta ??= $blocked;
+			return null;
+		}
+
+		return $result;
 	}
 
 	/**
@@ -1314,12 +1341,22 @@ final class Content implements Module {
 			$settings[ self::BRICKS_ROBOTS_SETTING ] = array() === $robots ? null : $robots;
 		}
 
-		$result = Access::run_bricks_ability(
-			'bricks/set-page-settings',
-			[
-				'postId'   => $post_id,
-				'settings' => $settings,
-			]
+		// Only the SEO text settings written here are checked in the saved page settings, which hold other settings too.
+		$text   = array_intersect_key( self::BRICKS_SEO_SETTINGS, $fields );
+		$result = $this->guard_seo_meta(
+			$post_id,
+			defined( 'BRICKS_DB_PAGE_SETTINGS' ) ? BRICKS_DB_PAGE_SETTINGS : '_bricks_page_settings',
+			static function ( mixed $stored ) use ( $text ): ?\WP_Error {
+				$stored = (array) $stored;
+				return CssGuard::check_seo_meta( array_map( static fn( string $setting ): mixed => $stored[ $setting ] ?? null, $text ), 'seo' );
+			},
+			static fn(): mixed => Access::run_bricks_ability(
+				'bricks/set-page-settings',
+				[
+					'postId'   => $post_id,
+					'settings' => $settings,
+				]
+			)
 		);
 
 		return is_wp_error( $result ) ? $result : true;

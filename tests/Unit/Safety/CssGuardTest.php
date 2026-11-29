@@ -421,6 +421,56 @@ final class CssGuardTest extends TestCase {
 		);
 	}
 
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_update_seo_checks_bricks_page_settings_after_meta_sanitize_filters(): void {
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		wp_register_ability(
+			'bricks/set-page-settings',
+			[
+				'execute_callback' => static function ( array $input ): array {
+					$settings = array_filter( $input['settings'] + (array) get_post_meta( $input['postId'], '_bricks_page_settings', true ), static fn( mixed $value ): bool => null !== $value );
+					update_post_meta( $input['postId'], '_bricks_page_settings', $settings );
+					return [ 'postId' => $input['postId'], 'settings' => $settings ];
+				},
+			]
+		);
+		$styled = '<span style="behavior: url(example.htc)">Stored</span>';
+		update_post_meta( 42, '_bricks_page_settings', [ 'sharingTitle' => $styled ] );
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		// Like a site's page settings sanitizer that decodes entities and expands a placeholder in the meta description.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'sanitize_post_meta__bricks_page_settings',
+			static function ( array $settings ): array {
+				if ( isset( $settings['metaDescription'] ) ) {
+					$settings['metaDescription'] = html_entity_decode( str_replace( '[summary]', str_repeat( 'x', 1048577 ), $settings['metaDescription'] ), ENT_QUOTES | ENT_HTML5 );
+				}
+				return $settings;
+			}
+		);
+		$results = [];
+
+		foreach ( [
+			'expanded past the limit'        => '[summary]',
+			'decoded into a style attribute' => '&lt;span style=&quot;behavior: url(example.htc)&quot;&gt;Short&lt;/span&gt;',
+			'plain after decoding'           => 'Fish &amp; chips',
+		] as $case => $description ) {
+			$result           = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $description ] ] );
+			$results[ $case ] = [ $result instanceof WP_Error ? $result->get_error_data() : 'saved', get_post_meta( 42, '_bricks_page_settings', true ) ];
+		}
+
+		self::assertSame(
+			[
+				'expanded past the limit'        => [ [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], [ 'sharingTitle' => $styled ] ],
+				'decoded into a style attribute' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], [ 'sharingTitle' => $styled ] ],
+				'plain after decoding'           => [ 'saved', [ 'metaDescription' => 'Fish & chips', 'sharingTitle' => $styled ] ],
+			],
+			$results
+		);
+	}
+
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {
 		$GLOBALS['_bricks_mcp_test_missing_classes'] = [ \DOMDocument::class ];
 
