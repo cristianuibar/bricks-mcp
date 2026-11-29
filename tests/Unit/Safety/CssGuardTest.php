@@ -206,6 +206,11 @@ final class CssGuardTest extends TestCase {
 				'content',
 				'html_size',
 			],
+			'oversized HTML with styles after a bogus attribute' => [
+				[ 'content' => "<p \fx= title=\">\" style=\"color: red\">" . str_repeat( 'x', 1048576 ) . '</p>' ],
+				'content',
+				'html_size',
+			],
 			'stylesheet after nesting deeper than libxml parses' => [
 				[ 'content' => str_repeat( '<div>', 300 ) . '<style>@import "example.css";</style>' ],
 				'content',
@@ -325,6 +330,18 @@ final class CssGuardTest extends TestCase {
 		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $result->get_error_data() );
 	}
 
+	public function test_allows_oversized_unstyled_text_with_a_quoted_link_before_the_word_style(): void {
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
+		$prose   = 'Read <a href="https://example.com/docs" title=\'Docs\'>our docs</a>. ' . str_repeat( 'x', 1048576 ) . ' Style guide';
+
+		self::assertSame( 'executed', $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $prose ] ] ) );
+		self::assertSame( 'executed', $this->ability->execute( [ 'content' => $prose ] ) );
+
+		$styled = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $prose . ' <p title=">" style="color: red">x</p>' ] ] );
+		self::assertInstanceOf( WP_Error::class, $styled );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $styled->get_error_data() );
+	}
+
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {
 		$GLOBALS['_bricks_mcp_test_missing_classes'] = [ \DOMDocument::class ];
 
@@ -344,10 +361,24 @@ final class CssGuardTest extends TestCase {
 			'<p title="1"style="color: red">Example</p>',
 			'<p ' . str_repeat( 'a', 100 ) . 'style="color: red">Example</p>',
 			'<' . str_repeat( 'a', 100 ) . 'style="color: red">Example',
+			'<' . str_repeat( 'a', 101 ) . '=">" style="color: red">Example',
+			'<' . str_repeat( 'a', 100 ) . 'b="x>" style="color: red">Example',
 			'Sale < 10 days <p style="color: red">Example</p>',
 			'p<.05 and p>.05 <p style="color: red">Example</p>',
 			'<p title=">" style="color: red">Example</p>',
 			'<p a"b c=">" style="color: red">Example</p>',
+			'<p title = \'>\' style="color: red">Example</p>',
+			"<p title=\f\">\" style=\"color: red\">Example</p>",
+			'<p/title=">" style="color: red">Example</p>',
+			'<p title="a"b=">" style="color: red">Example</p>',
+			'<p title="unclosed>Example</p> Style guide',
+			"<p \fx= title=\">\" style=\"color: red\">Example</p>",
+			"<p title=\"a\"\fx= title='>' style=\"color: red\">Example</p>",
+			'<p \\= title=">" style="color: red">Example</p>',
+			'<p #x="a" title=">" style="color: red">Example</p>',
+			'<p data-' . str_repeat( 'a', 95 ) . '1= title=">" style="color: red">Example</p>',
+			'<!-- <a title=" --><p title=">" style="color: red">Example</p>',
+			'<a href="https://example.com">Docs</a> <p style="color: red">Example</p>',
 		] as $html ) {
 			$result = $this->ability->execute( [ 'content' => $html ] );
 			self::assertInstanceOf( WP_Error::class, $result, $html );
@@ -362,6 +393,7 @@ final class CssGuardTest extends TestCase {
 			[ 'title' => 'Find your style in < 10 minutes', 'description' => 'A lifestyle guide to styles that last.' ],
 			[ 'title' => 'Sale < 10 days left', 'description' => 'Prices <$20 & <b>bold</b> picks' ],
 			[ 'title' => 'Report p<.05 and p>.05 in APA style', 'description' => 'Use <b>bold</b> for a stylish title.' ],
+			[ 'title' => 'Read <a href="https://example.com/docs" title=\'Docs\'>our docs</a>, then the Style guide', 'description' => '<p class="a>b" data-x=y>Intro</p> <img alt="1 > 0" src=x> Style matters' ],
 		];
 
 		foreach ( [ false, true ] as $dom_missing ) {
