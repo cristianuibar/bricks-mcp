@@ -151,7 +151,7 @@ Version 2.0 is a breaking change.
 | `font` | `bricks-mcp/list-adobe-fonts`, `bricks-mcp/update-font-settings` |
 | `code` page CSS and scripts | `bricks/set-page-settings` with `customCss`, `customScriptsHeader`, `customScriptsBodyHeader` or `customScriptsBodyFooter` |
 
-Check the live list of `bricks/*` abilities with your client's tool listing. Bricks decides which abilities are enabled under Bricks > Settings > AI.
+Abilities do not appear one by one in your client's tool list. The adapter's default server, `mcp-adapter-default-server` at `/wp-json/mcp/mcp-adapter-default-server`, lists three tools: call `mcp-adapter-discover-abilities` for the live list of abilities, including `bricks/get-page-elements` and the other `bricks/*` abilities, `mcp-adapter-get-ability-info` for an ability's inputs and `mcp-adapter-execute-ability` to run it. A `bricks/*` ability is listed only when it is enabled under Bricks > Settings > AI.
 
 ## Local development
 
