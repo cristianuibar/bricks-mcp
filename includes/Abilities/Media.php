@@ -267,8 +267,15 @@ final class Media implements Module {
 				if ( $replaced ) {
 					clean_post_cache( $existing_id );
 					$existing_post = get_post( $existing_id );
-					$state         = $this->unsplash_import_state( $existing_id );
-					$pending       = 'pending' === $state;
+					if ( ! $existing_post || 'attachment' !== $existing_post->post_type || 'inherit' !== $existing_post->post_status ) {
+						// An editor deleted or trashed the replacement after the lookup, and WordPress purges trashed media
+						// later, so this call imports anew rather than return it.
+						$existing_id = null;
+						$replaced    = false;
+					} else {
+						$state   = $this->unsplash_import_state( $existing_id );
+						$pending = 'pending' === $state;
+					}
 				}
 			}
 			if ( null !== $existing_id ) {
