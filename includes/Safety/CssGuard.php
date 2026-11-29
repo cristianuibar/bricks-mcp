@@ -140,41 +140,49 @@ final class CssGuard {
 			return $is_valid;
 		}
 
-		$input = match ( $name ) {
-			'bricks/set-page-elements' => $this->without_stored_elements( $input ),
-			'bricks-mcp/update-seo'    => $this->with_sanitized_seo_text( $input ),
-			default                    => $input,
+		$error = match ( $name ) {
+			'bricks/set-page-elements' => $this->scan_input( $this->without_stored_elements( $input ) ),
+			'bricks-mcp/update-seo'    => $this->scan_seo_input( $input ),
+			default                    => $this->scan_input( $input ),
 		};
 
-		return $this->scan_input( $input ) ?? $is_valid;
+		return $error ?? $is_valid;
 	}
 
 	/**
-	 * Replace the plain-text SEO fields with the text `bricks-mcp/update-seo` stores for them.
+	 * Scan `bricks-mcp/update-seo` input with its plain-text SEO fields as the text the ability stores.
 	 *
 	 * The ability strips markup from these fields before storing them, so copied markup is
-	 * checked as the text that remains. A field over the HTML size limit stays raw, so a styled
-	 * one fails the size check without being copied. The ability itself still receives the raw input.
+	 * checked as the text that remains. Fields over the HTML size limit are scanned raw first, so
+	 * a styled one fails the size check before any field is copied, and the others are sanitized
+	 * one at a time. The ability itself still receives the raw input.
 	 *
 	 * @param mixed $input Normalized `bricks-mcp/update-seo` input.
-	 * @return mixed
+	 * @return \WP_Error|null
 	 */
-	private function with_sanitized_seo_text( mixed $input ): mixed {
+	private function scan_seo_input( mixed $input ): ?\WP_Error {
 		// The ability casts `seo` to an array, so an object holds the same fields.
 		$seo = is_array( $input ) ? $input['seo'] ?? null : null;
 		if ( ! is_array( $seo ) && ! $seo instanceof \stdClass ) {
-			return $input;
+			return $this->scan_input( $input );
 		}
 
-		$seo = (array) $seo;
-		foreach ( Content::SEO_TEXT_FIELDS as $field ) {
-			if ( is_string( $seo[ $field ] ?? null ) && strlen( $seo[ $field ] ) <= self::HTML_SIZE_LIMIT ) {
-				$seo[ $field ] = sanitize_text_field( $seo[ $field ] );
+		$seo    = (array) $seo;
+		$fields = array_filter( Content::SEO_TEXT_FIELDS, static fn( string $field ): bool => is_string( $seo[ $field ] ?? null ) );
+		foreach ( [ true, false ] as $oversized ) {
+			foreach ( $fields as $field ) {
+				if ( ( strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ) === $oversized ) {
+					$error = $this->scan_input( $oversized ? $seo[ $field ] : sanitize_text_field( $seo[ $field ] ), "seo.$field" );
+					if ( null !== $error ) {
+						return $error;
+					}
+				}
 			}
 		}
-		$input['seo'] = $seo;
 
-		return $input;
+		$input['seo'] = array_diff_key( $seo, array_flip( $fields ) );
+
+		return $this->scan_input( $input );
 	}
 
 	/**
