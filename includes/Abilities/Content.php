@@ -855,6 +855,7 @@ final class Content implements Module {
 
 		$failed  = [];
 		$ignored = [];
+		$kept_on = false;
 
 		foreach ( self::SEO_META_KEYS[ $source ] as $field => $meta_key ) {
 			if ( array_key_exists( $field, $fields ) && ! $this->update_seo_meta( $post_id, $meta_key, $fields[ $field ] ) ) {
@@ -880,9 +881,14 @@ final class Content implements Module {
 			}
 
 			// Rank Math ignores every Twitter override while the use-Facebook toggle is on, so a refused toggle fails them all.
+			// With an override unsaved, switching the toggle off would show that field's stale stored value, so it keeps its value.
 			$overrides = array_keys( array_filter( array_intersect_key( $fields, array_flip( [ 'twitterTitle', 'twitterDescription', 'twitterImage' ] ) ), static fn( mixed $value ): bool => '' !== $value ) );
+			$kept_on   = array() !== array_intersect( $overrides, $failed );
+			$toggle_on = $kept_on
+				? 'off' !== (string) get_post_meta( $post_id, 'rank_math_twitter_use_facebook', true )
+				: array() !== $overrides && ! $this->update_seo_meta( $post_id, 'rank_math_twitter_use_facebook', 'off' );
 
-			if ( array() !== $overrides && ! $this->update_seo_meta( $post_id, 'rank_math_twitter_use_facebook', 'off' ) ) {
+			if ( $toggle_on ) {
 				$ignored = array_values( array_diff( $overrides, $failed ) );
 				$failed  = array_merge( $failed, $overrides );
 			}
@@ -891,7 +897,7 @@ final class Content implements Module {
 		$failed = array_values( array_unique( array_merge( $failed, $this->write_plugin_robots( $post_id, $source, $fields ) ) ) );
 
 		if ( array() !== $failed ) {
-			return $this->seo_write_failed( $failed, $ignored );
+			return $this->seo_write_failed( $failed, $ignored, $kept_on );
 		}
 
 		return true;
@@ -924,9 +930,10 @@ final class Content implements Module {
 	 *
 	 * @param string[] $fields  Fields not saved, or saved but ignored.
 	 * @param string[] $ignored Of those, the Twitter overrides saved but ignored because Rank Math's use-Facebook toggle stayed on.
+	 * @param bool     $kept_on Whether the toggle was left on because another Twitter override was not saved, not refused.
 	 * @return \WP_Error
 	 */
-	private function seo_write_failed( array $fields, array $ignored = [] ): \WP_Error {
+	private function seo_write_failed( array $fields, array $ignored = [], bool $kept_on = false ): \WP_Error {
 		$unsaved  = array_values( array_diff( $fields, $ignored ) );
 		$messages = [];
 
@@ -935,7 +942,10 @@ final class Content implements Module {
 			$messages[] = sprintf( __( 'The database did not save %s, so those fields keep their stored values.', 'bricks-mcp' ), implode( ', ', $unsaved ) );
 		}
 
-		if ( array() !== $ignored ) {
+		if ( array() !== $ignored && $kept_on ) {
+			/* translators: %s: comma-separated SEO field names */
+			$messages[] = sprintf( __( 'Rank Math\'s use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
+		} elseif ( array() !== $ignored ) {
 			/* translators: %s: comma-separated SEO field names */
 			$messages[] = sprintf( __( 'The database did not switch off Rank Math\'s use-Facebook toggle, so Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
 		}
