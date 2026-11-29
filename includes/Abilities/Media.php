@@ -261,21 +261,25 @@ final class Media implements Module {
 				// Its uploader deleted or trashed it during the request, so it is not returned. Another import may have
 				// uploaded the photo again meanwhile: that attachment is handled as if found before the request rather than
 				// duplicated, and without one this call imports anew.
-				$existing_id = $this->find_existing_unsplash_attachment( $photo_id );
-				$pending     = false;
-				$replaced    = null !== $existing_id;
-				if ( $replaced ) {
+				$skipped     = [ $existing_id ];
+				$existing_id = $this->find_existing_unsplash_attachment( $photo_id, $skipped );
+				while ( null !== $existing_id ) {
 					clean_post_cache( $existing_id );
 					$existing_post = get_post( $existing_id );
-					if ( ! $existing_post || 'attachment' !== $existing_post->post_type || 'inherit' !== $existing_post->post_status ) {
-						// An editor deleted or trashed the replacement after the lookup, and WordPress purges trashed media
-						// later, so this call imports anew rather than return it.
-						$existing_id = null;
-						$replaced    = false;
-					} else {
-						$state   = $this->unsplash_import_state( $existing_id );
-						$pending = 'pending' === $state;
+					if ( $existing_post && 'attachment' === $existing_post->post_type && 'inherit' === $existing_post->post_status ) {
+						break;
 					}
+					// An editor deleted or trashed the replacement after the lookup, and WordPress purges trashed media
+					// later, so it is not returned. Another live attachment of the photo may remain, so the lookup runs
+					// again without it; without one this call imports anew.
+					$skipped[]   = $existing_id;
+					$existing_id = $this->find_existing_unsplash_attachment( $photo_id, $skipped );
+				}
+				$pending  = false;
+				$replaced = null !== $existing_id;
+				if ( $replaced ) {
+					$state   = $this->unsplash_import_state( $existing_id );
+					$pending = 'pending' === $state;
 				}
 			}
 			if ( null !== $existing_id ) {
@@ -1286,13 +1290,15 @@ final class Media implements Module {
 	 * Find an already-imported WordPress attachment by Unsplash photo ID.
 	 *
 	 * @param string $photo_id Unsplash photo ID.
+	 * @param int[]  $exclude  Attachment IDs to skip.
 	 * @return int|null
 	 */
-	private function find_existing_unsplash_attachment( string $photo_id ): ?int {
+	private function find_existing_unsplash_attachment( string $photo_id, array $exclude = [] ): ?int {
 		$existing = get_posts(
 			[
 				'post_type'      => 'attachment',
 				'post_status'    => 'inherit',
+				'post__not_in'   => $exclude,
 				'meta_key'       => self::UNSPLASH_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Bounded 1-row lookup for Unsplash deduplication.
 				'meta_value'     => $photo_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Bounded 1-row lookup for Unsplash deduplication.
 				// Photo IDs are case-sensitive, but MySQL compares meta values without case, so the one row could be a case variant.
