@@ -3,7 +3,7 @@ Contributors: cristianuibar, optiwebopz
 Tags: ai, bricks builder, mcp, abilities api, seo
 Requires at least: 7.1
 Tested up to: 7.1
-Stable tag: 2.0.1
+Stable tag: 2.0.2
 Requires PHP: 8.2
 Requires Plugins: mcp-adapter
 License: GPL-2.0-or-later
@@ -110,6 +110,16 @@ No. Uninstalling removes only this plugin's options and transients. It does not 
 1. The settings page under Bricks > Bricks MCP Extensions.
 
 == Changelog ==
+
+= 2.0.2 =
+Maintenance release. No settings change and no action is needed after updating.
+
+Fixes:
+* CSS guard: SEO fields sent as an object are sanitized before the CSS scan, so a bold title no longer fails with HTTP 500 and a style attribute the ability strips is no longer blocked.
+* CSS guard: an oversized SEO text field fails the 1 MB size check before it is sanitized, so a very large styled description can no longer exhaust memory or get past the guard.
+* CSS guard: SEO input held by reference in a typed property saves without a TypeError, and the caller's value is left unchanged.
+* Unsplash import: reusing an existing attachment checks the target post's permissions afresh.
+* Unsplash import: a retry no longer returns a replacement that was trashed or deleted right after the lookup.
 
 = 2.0.1 =
 Maintenance release. No settings change and no action is needed after updating.
@@ -268,6 +278,9 @@ Fixes:
 * Unsplash API integration for image search.
 
 == Upgrade Notice ==
+
+= 2.0.2 =
+Maintenance release for 2.0.x: CSS guard and Unsplash import fixes. No action needed.
 
 = 2.0.1 =
 Maintenance release for 2.0.0: fixes for SEO writes, Unsplash imports, the update check and the CSS guard. No action needed.
