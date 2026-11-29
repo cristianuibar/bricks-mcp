@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace BricksMCP\Abilities;
 
+use BricksMCP\Safety\CssGuard;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -567,9 +569,10 @@ final class Content implements Module {
 	 * Keep only known SEO fields, sanitized by type.
 	 *
 	 * A URL that sanitizes to nothing is refused: written as empty, it would clear the stored URL.
+	 * Text that still holds a style after sanitizing is refused, as the CSS guard checks it.
 	 *
 	 * @param array<string, mixed> $seo Raw fields.
-	 * @return array<string, string|bool>|\WP_Error Error when a non-empty URL is not one WordPress accepts.
+	 * @return array<string, string|bool>|\WP_Error Error when a non-empty URL is not one WordPress accepts or text holds a style.
 	 */
 	private function sanitize_seo_fields( array $seo ): array|\WP_Error {
 		$clean = [];
@@ -577,6 +580,11 @@ final class Content implements Module {
 		foreach ( $seo as $field => $value ) {
 			if ( in_array( $field, self::SEO_TEXT_FIELDS, true ) ) {
 				$clean[ $field ] = sanitize_text_field( (string) $value );
+				$error           = CssGuard::check_seo_text( $clean[ $field ], "seo.$field" );
+
+				if ( null !== $error ) {
+					return $error;
+				}
 			} elseif ( in_array( $field, self::SEO_URL_FIELDS, true ) ) {
 				$clean[ $field ] = esc_url_raw( (string) $value );
 
