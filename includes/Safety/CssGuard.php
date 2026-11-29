@@ -154,8 +154,9 @@ final class CssGuard {
 	 *
 	 * The ability strips markup from these fields before storing them, so copied markup is
 	 * checked as the text that remains. Fields over the HTML size limit are scanned raw first, so
-	 * a styled one fails the size check before any field is copied, and the others are sanitized
-	 * one at a time. The ability itself still receives the raw input.
+	 * a styled one fails the size check before any field is copied. Then every field is sanitized
+	 * and scanned one at a time, as a `sanitize_text_field` filter may decode or expand an accepted
+	 * value into styled or oversized HTML. The ability itself still receives the raw input.
 	 *
 	 * @param mixed $input Normalized `bricks-mcp/update-seo` input.
 	 * @return \WP_Error|null
@@ -169,10 +170,10 @@ final class CssGuard {
 
 		$seo    = (array) $seo;
 		$fields = array_filter( Content::SEO_TEXT_FIELDS, static fn( string $field ): bool => is_string( $seo[ $field ] ?? null ) );
-		foreach ( [ true, false ] as $oversized ) {
+		foreach ( [ true, false ] as $raw ) {
 			foreach ( $fields as $field ) {
-				if ( ( strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ) === $oversized ) {
-					$error = $this->scan_input( $oversized ? $seo[ $field ] : sanitize_text_field( $seo[ $field ] ), "seo.$field" );
+				if ( ! $raw || strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ) {
+					$error = $this->scan_input( $raw ? $seo[ $field ] : sanitize_text_field( $seo[ $field ] ), "seo.$field" );
 					if ( null !== $error ) {
 						return $error;
 					}

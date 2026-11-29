@@ -325,6 +325,44 @@ final class CssGuardTest extends TestCase {
 		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $result->get_error_data() );
 	}
 
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_scans_seo_text_as_a_sanitize_filter_decodes_or_expands_it(): void {
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
+		// Like a site filter that decodes entities and expands a placeholder in the stored text.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_text_field', static fn( string $text ): string => html_entity_decode( str_replace( '[pad]', str_repeat( 'x', 1048576 ), $text ), ENT_QUOTES | ENT_HTML5 ) );
+		$styled = '&lt;span style=&quot;behavior: url(example.htc)&quot;&gt;Short&lt;/span&gt;';
+		$cases  = [
+			'oversized decoded into styled HTML' => '&lt;p style=&quot;color: red&quot;&gt;' . str_repeat( 'x', 1048576 ),
+			'expanded past the limit'            => '&lt;p style=&quot;color: red&quot;&gt;[pad]',
+			'decoded into a style attribute'     => $styled,
+			'oversized decoded under the limit'  => $styled . str_repeat( '&amp;', 220000 ),
+			'plain after decoding'               => 'Fish &amp; chips',
+			'oversized plain after decoding'     => str_repeat( '&amp;', 220000 ),
+			'plain expanded past the limit'      => 'Fish [pad]',
+		];
+
+		self::assertSame(
+			[
+				'oversized decoded into styled HTML' => [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ],
+				'expanded past the limit'            => [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ],
+				'decoded into a style attribute'     => [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ],
+				'oversized decoded under the limit'  => [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ],
+				'plain after decoding'               => 'executed',
+				'oversized plain after decoding'     => 'executed',
+				'plain expanded past the limit'      => 'executed',
+			],
+			array_map(
+				static function ( string $description ) use ( $ability ): mixed {
+					$result = $ability->execute( [ 'postId' => 42, 'seo' => [ 'title' => 'Short title', 'description' => $description ] ] );
+					return $result instanceof WP_Error ? $result->get_error_data() : $result;
+				},
+				$cases
+			)
+		);
+	}
+
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {
 		$GLOBALS['_bricks_mcp_test_missing_classes'] = [ \DOMDocument::class ];
 
