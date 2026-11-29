@@ -219,6 +219,20 @@ final class CssGuard {
 	}
 
 	/**
+	 * Check a plain-text SEO field as `bricks-mcp/update-seo` stores it, after sanitizing.
+	 *
+	 * The ability sanitizes its input again when it runs, and a filter added after validation,
+	 * such as on `wp_before_execute_ability`, may leave a style the validation scan did not see.
+	 *
+	 * @param string $text Sanitized field value.
+	 * @param string $path Input path.
+	 * @return \WP_Error|null
+	 */
+	public static function check_seo_text( string $text, string $path ): ?\WP_Error {
+		return Options::get()['css_guard'] ? ( new self() )->scan_html( $text, $path, true ) : null;
+	}
+
+	/**
 	 * Register the CSS guard filter.
 	 *
 	 * Validation receives the input after every normalize filter, whatever its priority, so

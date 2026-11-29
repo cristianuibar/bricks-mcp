@@ -46,7 +46,8 @@ final class CssGuardTest extends TestCase {
 
 	protected function tearDown(): void {
 		bricks_mcp_test_reset();
-		unset( $GLOBALS['_bricks_mcp_test_safety_filters'], $GLOBALS['_bricks_mcp_test_missing_classes'] );
+		unset( $GLOBALS['_bricks_mcp_test_safety_filters'], $GLOBALS['_bricks_mcp_test_missing_classes'], $GLOBALS['_bricks_mcp_test_run_filters'] );
+		$GLOBALS['_bricks_mcp_test_hooks'] = [];
 	}
 
 	public static function disallowed_inputs(): array {
@@ -536,6 +537,47 @@ final class CssGuardTest extends TestCase {
 				'allowed style'    => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'seo_style' ], '' ],
 				'disallowed style' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'behaviour' ], '' ],
 				'plain'            => [ 'saved', [ 'metaDescription' => 'Fish & chips' ] ],
+			],
+			$results
+		);
+	}
+
+	public function test_update_seo_refuses_a_style_a_filter_added_after_validation_decodes_into_seo_text(): void {
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		wp_register_ability(
+			'bricks/set-page-settings',
+			[
+				'execute_callback' => static function ( array $input ): array {
+					update_post_meta( $input['postId'], '_bricks_page_settings', $input['settings'] );
+					return [ 'postId' => $input['postId'], 'settings' => $input['settings'] ];
+				},
+			]
+		);
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		// Like a site that starts decoding entities in the stored text once the guard has passed.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_action(
+			'wp_before_execute_ability',
+			static function (): void {
+				$GLOBALS['_bricks_mcp_test_hooks']['sanitize_text_field'] = [ 10 => [ [ static fn( string $text ): string => html_entity_decode( $text, ENT_QUOTES | ENT_HTML5 ), 1 ] ] ];
+			}
+		);
+
+		$results = [];
+		foreach ( [
+			'allowed style' => '&lt;span style=&quot;color:red&quot;&gt;Short&lt;/span&gt;',
+			'plain'         => 'Fish &amp; chips',
+		] as $case => $description ) {
+			unset( $GLOBALS['_bricks_mcp_test_hooks']['sanitize_text_field'] );
+			$result           = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $description ] ] );
+			$results[ $case ] = [ $result instanceof WP_Error ? $result->get_error_data() : 'saved', get_post_meta( 42, '_bricks_page_settings', true ) ];
+		}
+
+		self::assertSame(
+			[
+				'allowed style' => [ [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'seo_style' ], '' ],
+				'plain'         => [ 'saved', [ 'metaDescription' => 'Fish & chips' ] ],
 			],
 			$results
 		);
