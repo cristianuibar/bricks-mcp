@@ -1329,11 +1329,11 @@ final class MediaTest extends TestCase {
 			)
 		);
 		// The attachment lookup matches the post status and stored meta like a WordPress query on MySQL: meta_key/meta_value
-		// or meta_query clauses using = and REGEXP (both case-insensitive unless the type is BINARY) and NOT EXISTS. It
-		// returns the newest matches first, up to posts_per_page.
+		// or meta_query clauses using = and REGEXP (both case-insensitive unless the type is BINARY) and NOT EXISTS, skipping
+		// post__not_in. It returns the newest matches first, up to posts_per_page.
 		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ) use ( $attachment_ids ): array {
 			$matched = array_filter(
-				$attachment_ids(),
+				array_diff( $attachment_ids(), $args['post__not_in'] ?? [] ),
 				static function ( int $id ) use ( $args ): bool {
 					if ( ! in_array( $GLOBALS['_bricks_mcp_test_posts'][ $id ]->post_status, (array) ( $args['post_status'] ?? 'inherit' ), true ) ) {
 						return false;
@@ -1875,6 +1875,35 @@ final class MediaTest extends TestCase {
 			$this->assertSame( 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral', get_post_meta( $after_gone['attachmentId'], '_unsplash_photographer_url', true ), $gone );
 			$this->assertSame( 'trashed' === $gone ? [ $replacement_id, $after_gone['attachmentId'] ] : [ $after_gone['attachmentId'] ], $attachment_ids(), $gone );
 		}
+
+		// When another live attachment of the photo remains after the found replacement is trashed, the retry looks the
+		// photo up again and reuses that one rather than upload another.
+		$clear_attachments();
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$kept_error = $import();
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+		$this->assertInstanceOf( \WP_Error::class, $kept_error );
+		$deleted_id     = $kept_error->get_error_data()['attachmentId'];
+		$live_id        = null;
+		$replacement_id = null;
+		$on_api_fetch   = static function () use ( $deleted_id, $import, &$live_id, &$replacement_id, &$after_lookup ): void {
+			wp_delete_attachment( $deleted_id, true );
+			$live_id = $import()['attachmentId'];
+			// A second credited import of the photo, as two imports racing on the same lookup leave; the lookup finds it first.
+			$replacement_id = wp_get_ability( 'bricks/upload-media' )->execute( [ 'filename' => 'unsplash-photo_77.webp' ] )['id'];
+			update_post_meta( $replacement_id, '_unsplash_photo_id', 'photo_77' );
+			update_post_meta( $replacement_id, '_unsplash_photographer_url', 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral' );
+			$after_lookup = static function () use ( $replacement_id ): void {
+				$GLOBALS['_bricks_mcp_test_posts'][ $replacement_id ]->post_status                 = 'trash';
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $replacement_id ]['_wp_trash_meta_status'] = 'inherit';
+			};
+		};
+		$after_stale = $import();
+		$this->assertIsArray( $after_stale );
+		$this->assertSame( $live_id, $after_stale['attachmentId'] );
+		$this->assertTrue( $after_stale['duplicate'] );
+		$this->assertSame( 15, $after_stale['postId'] );
+		$this->assertSame( [ $live_id, $replacement_id ], $attachment_ids() );
 		$GLOBALS['_bricks_mcp_test_get_posts_return'] = $lookup;
 
 		// A credited replacement that an editor attaches to a post this caller cannot read is not shown to the caller, nor
