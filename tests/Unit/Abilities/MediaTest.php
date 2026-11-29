@@ -1832,6 +1832,51 @@ final class MediaTest extends TestCase {
 			$this->assertSame( 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral', get_post_meta( $replacement_id, '_unsplash_photographer_url', true ), $replacement );
 		}
 
+		// A credited replacement that an editor trashes or deletes right after the retry finds it is not returned, since
+		// WordPress purges trashed media later: the retry uploads an attachment of its own.
+		$lookup       = $GLOBALS['_bricks_mcp_test_get_posts_return'];
+		$after_lookup = null;
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ) use ( $lookup, &$after_lookup ): array {
+			$found = $lookup( $args );
+			if ( null !== $after_lookup ) {
+				$concurrent   = $after_lookup;
+				$after_lookup = null;
+				$concurrent();
+			}
+
+			return $found;
+		};
+		foreach ( [ 'trashed', 'deleted' ] as $gone ) {
+			$clear_attachments();
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$kept_error = $import();
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+			$this->assertInstanceOf( \WP_Error::class, $kept_error, $gone );
+			$deleted_id     = $kept_error->get_error_data()['attachmentId'];
+			$replacement_id = null;
+			$on_api_fetch   = static function () use ( $deleted_id, $gone, $import, &$replacement_id, &$after_lookup ): void {
+				wp_delete_attachment( $deleted_id, true );
+				$replacement_id = $import()['attachmentId'];
+				$after_lookup   = static function () use ( $gone, $replacement_id ): void {
+					if ( 'deleted' === $gone ) {
+						wp_delete_attachment( $replacement_id, true );
+						return;
+					}
+					// As wp_trash_post() does with MEDIA_TRASH on.
+					$GLOBALS['_bricks_mcp_test_posts'][ $replacement_id ]->post_status                 = 'trash';
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $replacement_id ]['_wp_trash_meta_status'] = 'inherit';
+				};
+			};
+			$after_gone = $import();
+			$this->assertIsArray( $after_gone, $gone );
+			$this->assertNotSame( $replacement_id, $after_gone['attachmentId'], $gone );
+			$this->assertFalse( $after_gone['duplicate'], $gone );
+			$this->assertSame( 15, $after_gone['postId'], $gone );
+			$this->assertSame( 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral', get_post_meta( $after_gone['attachmentId'], '_unsplash_photographer_url', true ), $gone );
+			$this->assertSame( 'trashed' === $gone ? [ $replacement_id, $after_gone['attachmentId'] ] : [ $after_gone['attachmentId'] ], $attachment_ids(), $gone );
+		}
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = $lookup;
+
 		// A credited replacement that an editor attaches to a post this caller cannot read is not shown to the caller, nor
 		// uploaded again: the retry is refused.
 		$clear_attachments();
