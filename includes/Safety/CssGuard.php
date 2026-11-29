@@ -67,6 +67,73 @@ final class CssGuard {
 	private const HTML_SIZE_LIMIT = 1048576;
 
 	/**
+	 * HTML start tag states as bits, each with its next state by character, 0 where the tag ends.
+	 *
+	 * The states follow the HTML tokenizer: the tag name (1), before an attribute name, also after
+	 * a quoted value or a `/` (2), an attribute name or after one (4), before a value (8), and a
+	 * double-quoted (16), single-quoted (32) or unquoted value (64). A space stands for any
+	 * whitespace, an empty key for any other character, and an unlisted character keeps the state.
+	 *
+	 * @var array<int, array<string, int>>
+	 */
+	private const TAG_STATES = [
+		1  => [
+			' ' => 2,
+			'/' => 2,
+			'>' => 0,
+		],
+		2  => [
+			' ' => 2,
+			'/' => 2,
+			'>' => 0,
+			''  => 4,
+		],
+		4  => [
+			'/' => 2,
+			'>' => 0,
+			'=' => 8,
+		],
+		8  => [
+			' ' => 8,
+			'>' => 0,
+			'"' => 16,
+			"'" => 32,
+			''  => 64,
+		],
+		16 => [ '"' => 2 ],
+		32 => [ "'" => 2 ],
+		64 => [
+			' ' => 2,
+			'>' => 0,
+		],
+	];
+
+	/**
+	 * Characters listed in TAG_STATES, by their key there.
+	 *
+	 * @var array<string, string>
+	 */
+	private const TAG_CHARS = [
+		"\t" => ' ',
+		"\n" => ' ',
+		"\f" => ' ',
+		"\r" => ' ',
+		' '  => ' ',
+		'/'  => '/',
+		'>'  => '>',
+		'='  => '=',
+		'"'  => '"',
+		"'"  => "'",
+	];
+
+	/**
+	 * Characters that may start an HTML tag name in libxml.
+	 *
+	 * @var string
+	 */
+	private const TAG_NAME_START = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_:.';
+
+	/**
 	 * Stored elements by post ID and element ID, without their child keys, while a move saves them.
 	 *
 	 * @var array<int, array<int|string, array<string, mixed>>>
@@ -389,40 +456,80 @@ final class CssGuard {
 	 * Check whether a string may hold a style element or attribute.
 	 *
 	 * Either needs a start tag holding a `style` name. libxml truncates names at 100 characters,
-	 * so any character may come before that name. A start tag ends at its first `>` unless a
-	 * quoted attribute value holds it, so a quote before that `>` extends the tag to the end.
-	 * The string is searched in place, as it may be far larger than the HTML size limit.
+	 * so any character may come before that name. A start tag ends at a `>` outside a quoted
+	 * attribute value, and a quote opens a value only after `=`, so quotes in visible text and in
+	 * closed tags do not count. A comment or a tag may end where these states do not, so every
+	 * `<` that can start a tag opens one, and the states of every open tag are followed together.
+	 * libxml also starts attributes after the first 100 characters of a longer tag name. The
+	 * string is searched in place, as it may be far larger than the HTML size limit.
 	 *
 	 * @param string $html String value.
 	 * @return bool True also when the regex fails.
 	 */
 	private function may_hold_style_markup( string $html ): bool {
-		$offset = 0;
+		$length = strlen( $html );
+		$states = 0;
 		$style  = -1;
-		while ( 1 === ( $found = preg_match( '~<[a-z_:.]~i', $html, $match, PREG_OFFSET_CAPTURE, $offset ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition -- Loop over matches.
-			$start  = $match[0][1];
-			$end    = strpos( $html, '>', $start );
-			$length = ( false === $end ? strlen( $html ) : $end + 1 ) - $start;
-			if ( strcspn( $html, '"\'', $start, $length ) < $length ) {
-				$end = false;
+		$moves  = [];
+		for ( $offset = 0; $offset < $length; ++$offset ) {
+			$moves[ $states ] ??= $this->tag_moves( $states );
+			[ $next, $stops ]   = $moves[ $states ];
+			if ( null !== $stops ) {
+				$offset += strcspn( $html, $stops, $offset );
 			}
 
-			// The first style name from the tag start, kept until a later tag starts after it.
-			if ( $style < $start ) {
-				$style_found = preg_match( '~style(?![a-z0-9_:.-])~i', $html, $style_match, PREG_OFFSET_CAPTURE, $start );
-				if ( 1 !== $style_found ) {
-					return false === $style_found;
-				}
-				$style = $style_match[0][1];
-			}
-
-			if ( false === $end || $style < $end ) {
+			if ( 0 !== $states && $style <= $offset ) {
 				return true;
 			}
-			$offset = $end + 1;
+			if ( $offset >= $length ) {
+				return false;
+			}
+
+			$char   = $html[ $offset ];
+			$states = $next[ self::TAG_CHARS[ $char ] ?? '' ];
+			if ( '<' === $char && 1 === strspn( $html, self::TAG_NAME_START, $offset + 1, 1 ) ) {
+				// The first style name from the tag start, kept while it is still ahead.
+				if ( $style < $offset ) {
+					$found = preg_match( '~style(?![a-z0-9_:.-])~i', $html, $match, PREG_OFFSET_CAPTURE, $offset );
+					if ( 1 !== $found ) {
+						return false === $found;
+					}
+					$style = $match[0][1];
+				}
+				// After 100 name characters, libxml reads the rest of the name as an attribute.
+				$states |= strspn( $html, self::TAG_NAME_START . '0123456789-', $offset + 1, 101 ) > 100 ? 3 : 1;
+			}
 		}
 
-		return false === $found;
+		return false;
+	}
+
+	/**
+	 * Get the next start tag states for each character key, and the characters a run of unchanged states stops at.
+	 *
+	 * @param int $states Start tag states.
+	 * @return array{array<string, int>, string|null} Next states by TAG_STATES key, and the stop characters, null when any character may change the states.
+	 */
+	private function tag_moves( int $states ): array {
+		$next = [];
+		foreach ( [ ...array_unique( self::TAG_CHARS ), '' ] as $key ) {
+			$next[ $key ] = 0;
+			foreach ( self::TAG_STATES as $state => $targets ) {
+				if ( $states & $state ) {
+					$next[ $key ] |= $targets[ $key ] ?? $targets[''] ?? $state;
+				}
+			}
+		}
+
+		// A `<` may start a tag, so it always stops the run.
+		$stops = '<';
+		foreach ( self::TAG_CHARS as $char => $key ) {
+			if ( $next[ $key ] !== $states ) {
+				$stops .= $char;
+			}
+		}
+
+		return [ $next, $next[''] === $states ? $stops : null ];
 	}
 
 	/**
