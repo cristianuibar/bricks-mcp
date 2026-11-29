@@ -18,7 +18,7 @@ composer install
 composer test        # PHPCS and unit tests; must exit 0
 ```
 
-CI runs PHPCS on changed lines only and the unit tests on PHP 8.2. Run `npm run test` too when a change depends on real WordPress behaviour (requires Docker).
+CI runs PHPCS on changed lines only, the unit tests on PHP 8.2 and the integration tests in wp-env (WordPress and the MCP Adapter, no Bricks). Run `npm run test` too when a change depends on real WordPress behaviour (requires Docker).
 
 ## Rules
 
