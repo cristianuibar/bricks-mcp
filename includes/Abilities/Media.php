@@ -46,6 +46,12 @@ final class Media implements Module {
 	// Set after the photo ID on upload and removed once the attribution is saved, so a retry completes the attachment.
 	private const UNSPLASH_PENDING_META_KEY = '_unsplash_attribution_pending';
 
+	// Held while one request saves an attachment's credit, so concurrent imports never mix their name and URL.
+	private const UNSPLASH_CREDIT_LOCK_PREFIX = 'bricks_mcp_unsplash_credit_';
+
+	// Seconds after which a credit lock left by a request that ended without releasing it is taken over.
+	private const UNSPLASH_CREDIT_LOCK_TIMEOUT = 60;
+
 	private const GLOBAL_SETTINGS_OPTION = 'bricks_global_settings';
 
 	private const ADOBE_FONTS_OPTION = 'bricks_adobe_fonts';
@@ -378,40 +384,18 @@ final class Media implements Module {
 				);
 			}
 
-			// Another editor may have saved a whole credit since the checks above, so it is read afresh and returned as it is
-			// rather than written over, clearing a pending mark that editor left, and the name this call saves replaces only
-			// the one read here.
-			wp_cache_delete( $existing_id, 'post_meta' );
-			if ( '' !== (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) ) {
-				delete_post_meta( $existing_id, self::UNSPLASH_PENDING_META_KEY );
-
-				return $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
-			}
-			$saved_name = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true );
-
 			// The attachment may already be in use, so a failure here keeps it for the next retry. A legacy attachment is
-			// returned as it is, since its credit is only a backfill, unless another editor saved a credit URL meanwhile.
-			$recorded = $this->record_unsplash_attribution( $existing_id, $attribution, [ self::UNSPLASH_PHOTOGRAPHER_META_KEY => $saved_name ] );
+			// returned as it is, since its credit is only a backfill. A credit another editor saved meanwhile is kept.
+			$recorded = $this->record_unsplash_attribution( $existing_id, $attribution, true );
 			if ( is_wp_error( $recorded ) ) {
-				$stored_url = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
-				$name       = $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] ?? $saved_name;
-				if ( '' !== $stored_url && $name !== $saved_name ) {
-					// That URL was saved after the name this call replaced, so that name is put back, while the stored one is
-					// still this call's, rather than leave this call's name beside the other editor's URL.
-					if ( '' === $saved_name ) {
-						delete_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, wp_slash( $name ) );
-					} else {
-						update_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, wp_slash( $saved_name ), $name );
-					}
-				}
-
-				return $pending || '' !== $stored_url ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+				return $pending ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 			}
 
-			// After a marked failure the earlier call reported an error, so this call is the one that completed the import.
+			// After a marked failure the earlier call reported an error, so this call is the one that completed the import,
+			// unless another editor saved the credit first.
 			$completed = $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 
-			return is_wp_error( $completed ) || ! $pending ? $completed : array_merge( $completed, [ 'duplicate' => false ] );
+			return is_wp_error( $completed ) || ! $pending || ! $recorded ? $completed : array_merge( $completed, [ 'duplicate' => false ] );
 		}
 
 		$image_url = '';
@@ -1215,14 +1199,12 @@ final class Media implements Module {
 	 *
 	 * @param int                  $attachment_id Attachment ID.
 	 * @param array<string,string> $meta          Meta values by key, in write order.
-	 * @param array<string,string> $replaces      Stored values by key that a write replaces only while it still holds them.
 	 * @return bool Whether every value was saved.
 	 */
-	private function write_unsplash_meta( int $attachment_id, array $meta, array $replaces = [] ): bool {
+	private function write_unsplash_meta( int $attachment_id, array $meta ): bool {
 		foreach ( $meta as $meta_key => $meta_value ) {
-			// Slashed because update_post_meta() unslashes, which would drop literal backslashes. The previous value is
-			// matched as stored, unslashed.
-			if ( false === update_post_meta( $attachment_id, $meta_key, wp_slash( $meta_value ), $replaces[ $meta_key ] ?? '' ) ) {
+			// Slashed because update_post_meta() unslashes, which would drop literal backslashes.
+			if ( false === update_post_meta( $attachment_id, $meta_key, wp_slash( $meta_value ) ) ) {
 				// A write that changed no row keeps the meta cache, which misses a value another request saved meanwhile.
 				wp_cache_delete( $attachment_id, 'post_meta' );
 			}
@@ -1239,13 +1221,40 @@ final class Media implements Module {
 	 *
 	 * On failure the attachment stays, as it may already be in use, and a retry finds it by the photo ID.
 	 *
-	 * @param int                  $attachment_id Attachment ID.
-	 * @param array<string,string> $attribution   Attribution meta values by key.
-	 * @param array<string,string> $replaces      Stored values by key that the attribution replaces only while it still holds them.
-	 * @return true|\WP_Error
+	 * @param int                  $attachment_id     Attachment ID.
+	 * @param array<string,string> $attribution       Attribution meta values by key.
+	 * @param bool                 $keep_saved_credit Whether a credit another request saved first is kept, unwritten.
+	 * @return bool|\WP_Error True when saved, false when a credit saved first was kept.
 	 */
-	private function record_unsplash_attribution( int $attachment_id, array $attribution, array $replaces = [] ): true|\WP_Error {
-		if ( ! $this->write_unsplash_meta( $attachment_id, $attribution, $replaces ) ) {
+	private function record_unsplash_attribution( int $attachment_id, array $attribution, bool $keep_saved_credit = false ): bool|\WP_Error {
+		// The name and URL are separate rows, so concurrent imports of the photo save them one request at a time, or a
+		// name from one could end up beside the URL from another. The lock is atomic, as for core updates.
+		if ( ! class_exists( 'WP_Upgrader' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		}
+		$lock = self::UNSPLASH_CREDIT_LOCK_PREFIX . $attachment_id;
+		if ( ! \WP_Upgrader::create_lock( $lock, self::UNSPLASH_CREDIT_LOCK_TIMEOUT ) ) {
+			return new \WP_Error(
+				'bricks_mcp_unsplash_credit_busy',
+				__( 'Another request is saving the Unsplash credit of this photo. Try again shortly.', 'bricks-mcp' ),
+				[
+					'status'       => 409,
+					'attachmentId' => $attachment_id,
+				]
+			);
+		}
+
+		// A credit saved before this request took the lock is read afresh, past this request's meta cache.
+		wp_cache_delete( $attachment_id, 'post_meta' );
+		$kept  = $keep_saved_credit && '' !== (string) get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+		$saved = $kept || $this->write_unsplash_meta( $attachment_id, $attribution );
+		if ( $saved ) {
+			// A mark left behind is ignored, since the credit URL saved last shows the attribution is complete.
+			delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
+		}
+		\WP_Upgrader::release_lock( $lock );
+
+		if ( ! $saved ) {
 			return $this->unsplash_meta_error(
 				[
 					'status'       => 500,
@@ -1254,10 +1263,7 @@ final class Media implements Module {
 			);
 		}
 
-		// A mark left behind is ignored, since the credit URL saved last shows the attribution is complete.
-		delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
-
-		return true;
+		return ! $kept;
 	}
 
 	/**

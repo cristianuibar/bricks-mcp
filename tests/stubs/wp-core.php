@@ -148,10 +148,9 @@ if ( ! function_exists( 'update_metadata' ) ) {
 		// WordPress unslashes meta values before storing them.
 		$meta_value = wp_unslash( $meta_value );
 		$meta       = $GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ] ?? [];
-		// Like WordPress, without a previous value, a value unchanged from the one in the request's meta cache returns false
-		// without a query.
+		// Like WordPress, a value unchanged from the one in the request's meta cache returns false without a query.
 		$cached = is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ? ( $GLOBALS['_bricks_mcp_test_post_meta_cache'][ $object_id ] ?? $meta ) : $meta;
-		if ( empty( $prev_value ) && array_key_exists( $meta_key, $cached ) && $cached[ $meta_key ] === $meta_value ) {
+		if ( array_key_exists( $meta_key, $cached ) && $cached[ $meta_key ] === $meta_value ) {
 			return false;
 		}
 		$data = [
@@ -161,10 +160,8 @@ if ( ! function_exists( 'update_metadata' ) ) {
 		];
 		// Otherwise, like WordPress, it updates the existing row, or adds one through add_metadata(), and returns false when
 		// the query fails or changes no row, keeping the post's meta cache; only a write that changed a row clears it.
-		// A previous value, like in WordPress, limits the update to a row still holding it.
 		if ( array_key_exists( $meta_key, $meta ) ) {
-			$where = array_diff_key( $data, [ 'meta_value' => true ] ) + ( empty( $prev_value ) ? [] : [ 'meta_value' => maybe_serialize( $prev_value ) ] );
-			$result = (bool) $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->postmeta, [ 'meta_value' => $meta_value ], $where );
+			$result = (bool) $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->postmeta, [ 'meta_value' => $meta_value ], array_diff_key( $data, [ 'meta_value' => true ] ) );
 		} else {
 			$result = $GLOBALS['wpdb']->insert( $GLOBALS['wpdb']->postmeta, $data ) ? $GLOBALS['wpdb']->insert_id : false;
 		}
@@ -239,7 +236,7 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
-		 * Update the post meta row matching post_id and meta_key, and meta_value when given.
+		 * Update the post meta row matching post_id and meta_key.
 		 *
 		 * @param string                $table        Table name.
 		 * @param array<string, mixed>  $data         Column values to set.
@@ -252,10 +249,6 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$post_id  = (int) $where['post_id'];
 			$meta_key = (string) $where['meta_key'];
 			if ( $this->postmeta !== $table || ! array_key_exists( $meta_key, $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [] ) ) {
-				return 0;
-			}
-			$collate = static fn( string $text ): string => mb_strtolower( rtrim( $text, ' ' ) );
-			if ( isset( $where['meta_value'] ) && $collate( (string) $where['meta_value'] ) !== $collate( (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) ) ) {
 				return 0;
 			}
 			if ( (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) === (string) maybe_serialize( $data['meta_value'] ) ) {
@@ -425,6 +418,49 @@ if ( ! class_exists( 'wpdb' ) ) {
 			}
 			unset( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] );
 			return 1;
+		}
+	}
+}
+
+if ( ! class_exists( 'WP_Upgrader' ) ) {
+	/**
+	 * WP_Upgrader stub with core's create_lock() and release_lock() on the in-memory options.
+	 */
+	class WP_Upgrader {
+		/**
+		 * Take a lock, as core does: only the request that inserts the lock option holds it, and a lock older than the
+		 * timeout is released and taken again.
+		 *
+		 * @param string   $lock_name       Lock name.
+		 * @param int|null $release_timeout Seconds after which the lock is released.
+		 * @return bool
+		 */
+		public static function create_lock( $lock_name, $release_timeout = null ) {
+			if ( ! $release_timeout ) {
+				$release_timeout = 3600;
+			}
+			$lock_option = $lock_name . '.lock';
+			// Core's INSERT IGNORE adds no row when the option exists.
+			if ( ! array_key_exists( $lock_option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+				$GLOBALS['_bricks_mcp_test_options'][ $lock_option ] = time();
+				return true;
+			}
+			$lock_result = get_option( $lock_option );
+			if ( ! $lock_result || $lock_result > ( time() - $release_timeout ) ) {
+				return false;
+			}
+			self::release_lock( $lock_name );
+			return self::create_lock( $lock_name, $release_timeout );
+		}
+
+		/**
+		 * Release a lock.
+		 *
+		 * @param string $lock_name Lock name.
+		 * @return bool
+		 */
+		public static function release_lock( $lock_name ) {
+			return delete_option( $lock_name . '.lock' );
 		}
 	}
 }
