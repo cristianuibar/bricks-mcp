@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace BricksMCP\Tests\Unit\Abilities;
 
 use BricksMCP\Abilities\Registrar;
+use BricksMCP\Options;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -75,12 +76,12 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	/**
-	 * Prompts the MCP Adapter serves in prompts/list: public abilities with meta.mcp.type prompt, named with the
-	 * slash turned into a hyphen and with arguments converted from the input schema.
+	 * Prompts the MCP Adapter's default server projects from the registered abilities: public abilities with
+	 * meta.mcp.type prompt, keyed by the wire name (the ability name with the slash turned into a hyphen).
 	 *
-	 * @return array<string, array<int, array<string, mixed>>> Arguments keyed by prompt name.
+	 * @return array<string, \WP_Ability>
 	 */
-	private function prompts_list(): array {
+	private function served_prompts(): array {
 		$prompts = [];
 
 		foreach ( wp_get_abilities() as $ability ) {
@@ -91,6 +92,21 @@ final class WorkflowsTest extends TestCase {
 				continue;
 			}
 
+			$prompts[ str_replace( '/', '-', trim( $ability->get_name() ) ) ] = $ability;
+		}
+
+		return $prompts;
+	}
+
+	/**
+	 * The prompts/list result: arguments converted from each served prompt's input schema, keyed by wire name.
+	 *
+	 * @return array<string, array<int, array<string, mixed>>>
+	 */
+	private function prompts_list(): array {
+		$prompts = [];
+
+		foreach ( $this->served_prompts() as $wire_name => $ability ) {
 			$schema    = $ability->get_args()['input_schema'] ?? [];
 			$arguments = [];
 
@@ -105,21 +121,28 @@ final class WorkflowsTest extends TestCase {
 				);
 			}
 
-			$prompts[ str_replace( '/', '-', $ability->get_name() ) ] = $arguments;
+			$prompts[ $wire_name ] = $arguments;
 		}
 
 		return $prompts;
 	}
 
 	/**
-	 * Run a prompt the way prompts/get does; MCP sends every argument as a string.
+	 * The prompts/get result for a wire name: only a served prompt resolves, then the ability validates the
+	 * arguments, checks permission and runs. MCP sends every argument as a string.
 	 *
-	 * @param string                $name      Ability name.
+	 * @param string                $wire_name Prompt name as listed by prompts/list.
 	 * @param array<string, string> $arguments Prompt arguments.
 	 * @return mixed
 	 */
-	private function prompts_get( string $name, array $arguments ): mixed {
-		return wp_get_ability( $name )->execute( $arguments );
+	private function prompts_get( string $wire_name, array $arguments ): mixed {
+		$prompt = $this->served_prompts()[ trim( $wire_name ) ] ?? null;
+
+		if ( null === $prompt ) {
+			return new \WP_Error( 'prompt_not_found', 'Prompt not found: ' . $wire_name );
+		}
+
+		return $prompt->execute( $arguments );
 	}
 
 	/**
@@ -164,10 +187,29 @@ final class WorkflowsTest extends TestCase {
 		}
 	}
 
+	public function test_a_disabled_prompt_is_neither_listed_nor_retrievable(): void {
+		$GLOBALS['_bricks_mcp_test_abilities'] = [];
+		update_option( Options::OPTION, [ 'disabled_abilities' => [ 'bricks-mcp/restyle-page' ] ] );
+		( new Registrar() )->register_abilities();
+
+		$this->assertArrayHasKey( 'bricks-mcp-build-section', $this->prompts_list() );
+		$this->assertArrayNotHasKey( 'bricks-mcp-restyle-page', $this->prompts_list() );
+		$this->assertSame(
+			'prompt_not_found',
+			$this->prompts_get(
+				'bricks-mcp-restyle-page',
+				[
+					'page_id'       => '7',
+					'style_changes' => 'Bigger',
+				]
+			)->get_error_code()
+		);
+	}
+
 	public function test_build_section_loads_the_design_context_first_and_interpolates_the_arguments(): void {
 		$text = $this->text_of(
 			$this->prompts_get(
-				'bricks-mcp/build-section',
+				'bricks-mcp-build-section',
 				[
 					'page_id'     => '7',
 					'description' => 'Three pricing cards with a highlighted middle plan',
@@ -188,7 +230,7 @@ final class WorkflowsTest extends TestCase {
 	public function test_build_section_appends_to_the_page_without_a_position(): void {
 		$text = $this->text_of(
 			$this->prompts_get(
-				'bricks-mcp/build-section',
+				'bricks-mcp-build-section',
 				[
 					'page_id'     => '7',
 					'description' => 'A testimonial slider',
@@ -202,7 +244,7 @@ final class WorkflowsTest extends TestCase {
 	public function test_restyle_page_reads_the_page_and_design_context_and_asks_for_a_before_after_summary(): void {
 		$text = $this->text_of(
 			$this->prompts_get(
-				'bricks-mcp/restyle-page',
+				'bricks-mcp-restyle-page',
 				[
 					'page_id'       => '7',
 					'style_changes' => 'Darker headings and more spacing on mobile',
@@ -226,20 +268,20 @@ final class WorkflowsTest extends TestCase {
 	 */
 	public static function invalid_arguments(): array {
 		return [
-			'build-section without page_id'     => [ 'bricks-mcp/build-section', [ 'description' => 'Hero' ], 'page_id' ],
-			'build-section without description' => [ 'bricks-mcp/build-section', [ 'page_id' => '7' ], 'description' ],
+			'build-section without page_id'     => [ 'bricks-mcp-build-section', [ 'description' => 'Hero' ], 'page_id' ],
+			'build-section without description' => [ 'bricks-mcp-build-section', [ 'page_id' => '7' ], 'description' ],
 			'build-section empty description'   => [
-				'bricks-mcp/build-section',
+				'bricks-mcp-build-section',
 				[
 					'page_id'     => '7',
 					'description' => '',
 				],
 				'description',
 			],
-			'restyle-page without page_id'      => [ 'bricks-mcp/restyle-page', [ 'style_changes' => 'Bigger' ], 'page_id' ],
-			'restyle-page without changes'      => [ 'bricks-mcp/restyle-page', [ 'page_id' => '7' ], 'style_changes' ],
+			'restyle-page without page_id'      => [ 'bricks-mcp-restyle-page', [ 'style_changes' => 'Bigger' ], 'page_id' ],
+			'restyle-page without changes'      => [ 'bricks-mcp-restyle-page', [ 'page_id' => '7' ], 'style_changes' ],
 			'restyle-page empty changes'        => [
-				'bricks-mcp/restyle-page',
+				'bricks-mcp-restyle-page',
 				[
 					'page_id'       => '7',
 					'style_changes' => '',
@@ -250,7 +292,7 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	/**
-	 * @param string                $name      Ability name.
+	 * @param string                $name      Prompt wire name.
 	 * @param array<string, string> $arguments Prompt arguments.
 	 * @param string                $missing   Argument the error names.
 	 */
@@ -270,13 +312,13 @@ final class WorkflowsTest extends TestCase {
 	 */
 	public static function valid_arguments(): array {
 		return [
-			'build-section' => [ 'bricks-mcp/build-section', [ 'description' => 'Hero' ] ],
-			'restyle-page'  => [ 'bricks-mcp/restyle-page', [ 'style_changes' => 'Bigger' ] ],
+			'build-section' => [ 'bricks-mcp-build-section', [ 'description' => 'Hero' ] ],
+			'restyle-page'  => [ 'bricks-mcp-restyle-page', [ 'style_changes' => 'Bigger' ] ],
 		];
 	}
 
 	/**
-	 * @param string                $name      Ability name.
+	 * @param string                $name      Prompt wire name.
 	 * @param array<string, string> $arguments Prompt arguments besides page_id.
 	 */
 	#[DataProvider( 'valid_arguments' )]
@@ -291,7 +333,7 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	/**
-	 * @param string                $name      Ability name.
+	 * @param string                $name      Prompt wire name.
 	 * @param array<string, string> $arguments Prompt arguments besides page_id.
 	 */
 	#[DataProvider( 'valid_arguments' )]
