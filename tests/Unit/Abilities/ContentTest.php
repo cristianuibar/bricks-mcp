@@ -283,9 +283,9 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * Stored Twitter titles, the rows the database refuses to update and the error the write then gives.
+	 * Stored Twitter titles, the rows the database refuses to update, the error the write then gives and the Twitter title sent.
 	 *
-	 * @return array<string, array{0: array<string, string>, 1: string[], 2: string}>
+	 * @return array<string, array{0: array<string, string>, 1: string[], 2: string, 3?: string}>
 	 */
 	public static function refused_use_facebook_toggle_writes(): array {
 		return [
@@ -305,6 +305,13 @@ final class ContentTest extends TestCase {
 				[ 'rank_math_twitter_title' ],
 				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 			],
+			// A refused clear leaves "Old tweet" stored too, so it must keep the toggle on like a refused title.
+			'Twitter title clear refused'              => [
+				[ 'rank_math_twitter_title' => 'Old tweet' ],
+				[ 'rank_math_twitter_title' ],
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				'',
+			],
 		];
 	}
 
@@ -316,12 +323,13 @@ final class ContentTest extends TestCase {
 	 * @param array<string, string> $stored  Meta stored before the write.
 	 * @param string[]              $refused Meta keys whose existing row the fake database refuses to update.
 	 * @param string                $message Expected error message.
+	 * @param string                $title   Twitter title sent; empty clears it.
 	 * @return void
 	 */
 	#[DataProvider( 'refused_use_facebook_toggle_writes' )]
 	#[RunInSeparateProcess]
 	#[PreserveGlobalState( false )]
-	public function test_rank_math_refused_use_facebook_toggle_fails_every_twitter_override( array $stored, array $refused, string $message ): void {
+	public function test_rank_math_refused_use_facebook_toggle_fails_every_twitter_override( array $stored, array $refused, string $message, string $title = 'Tweet title' ): void {
 		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
 		update_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', 'on' );
 		foreach ( $stored as $meta_key => $value ) {
@@ -353,7 +361,7 @@ final class ContentTest extends TestCase {
 				'postId' => self::POST_ID,
 				'seo'    => [
 					'ogTitle'            => 'Share title',
-					'twitterTitle'       => 'Tweet title',
+					'twitterTitle'       => $title,
 					'twitterDescription' => 'Tweet description',
 				],
 			]
@@ -363,7 +371,7 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'bricks_mcp_seo_write_failed', $result->get_error_code() );
 		$this->assertSame( [ 'twitterTitle', 'twitterDescription' ], $result->get_error_data()['failedFields'] );
 		$this->assertSame( $message, $result->get_error_message() );
-		$this->assertSame( $stored['rank_math_twitter_title'] ?? 'Tweet title', get_post_meta( self::POST_ID, 'rank_math_twitter_title', true ) );
+		$this->assertSame( $stored['rank_math_twitter_title'] ?? $title, get_post_meta( self::POST_ID, 'rank_math_twitter_title', true ) );
 		$this->assertSame( 'Tweet description', get_post_meta( self::POST_ID, 'rank_math_twitter_description', true ) );
 		$this->assertSame( 'on', get_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', true ) );
 	}

@@ -881,9 +881,11 @@ final class Content implements Module {
 			}
 
 			// Rank Math ignores every Twitter override while the use-Facebook toggle is on, so a refused toggle fails them all.
-			// With an override unsaved, switching the toggle off would show that field's stale stored value, so it keeps its value.
-			$overrides = array_keys( array_filter( array_intersect_key( $fields, array_flip( [ 'twitterTitle', 'twitterDescription', 'twitterImage' ] ) ), static fn( mixed $value ): bool => '' !== $value ) );
-			$kept_on   = array() !== array_intersect( $overrides, $failed );
+			// With a Twitter field unsaved, a clear included, switching the toggle off would show that field's stale stored value,
+			// so it keeps its value.
+			$twitter   = array_intersect_key( $fields, array_flip( [ 'twitterTitle', 'twitterDescription', 'twitterImage' ] ) );
+			$overrides = array_keys( array_filter( $twitter, static fn( mixed $value ): bool => '' !== $value ) );
+			$kept_on   = array() !== array_intersect( array_keys( $twitter ), $failed );
 			$toggle_on = $kept_on
 				? 'off' !== (string) get_post_meta( $post_id, 'rank_math_twitter_use_facebook', true )
 				: array() !== $overrides && ! $this->update_seo_meta( $post_id, 'rank_math_twitter_use_facebook', 'off' );
