@@ -180,9 +180,8 @@ final class CssGuard {
 			}
 		}
 
-		$input['seo'] = array_diff_key( $seo, array_flip( $fields ) );
-
-		return $this->scan_input( $input );
+		// Replaced rather than assigned, so a caller's reference to `seo` is left as it was.
+		return $this->scan_input( array_replace( $input, [ 'seo' => array_diff_key( $seo, array_flip( $fields ) ) ] ) );
 	}
 
 	/**

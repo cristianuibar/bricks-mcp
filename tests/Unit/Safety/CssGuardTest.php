@@ -387,6 +387,24 @@ final class CssGuardTest extends TestCase {
 		}
 	}
 
+	public function test_scans_seo_held_by_reference_without_writing_through_it(): void {
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
+		$holder  = new class() {
+			public \stdClass $seo;
+		};
+		$styled  = '<span style="behavior: url(example.htc)">x</span>';
+
+		$holder->seo = (object) [ 'title' => 'Short title' ];
+		self::assertSame( 'executed', $ability->execute( [ 'postId' => 42, 'seo' => &$holder->seo ] ) );
+		self::assertEquals( (object) [ 'title' => 'Short title' ], $holder->seo );
+
+		$seo    = (object) [ 'title' => 'Short title', 'canonical' => $styled ];
+		$result = $ability->execute( [ 'postId' => 42, 'seo' => &$seo ] );
+		self::assertInstanceOf( WP_Error::class, $result );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.canonical.styleAttribute.0', 'pattern' => 'behaviour' ], $result->get_error_data() );
+		self::assertEquals( (object) [ 'title' => 'Short title', 'canonical' => $styled ], $seo );
+	}
+
 	public function test_blocks_style_markup_outside_the_seo_text_fields(): void {
 		$seo      = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
 		$settings = make_safety_ability( 'bricks/set-page-settings', [ 'input_schema' => self::SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
