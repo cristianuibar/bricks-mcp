@@ -637,27 +637,59 @@ final class UpdateCheckerTest extends TestCase {
 	}
 
 	/**
-	 * Test: deactivation does not replace an external object-cache entry.
-	 *
-	 * The cache API cannot replace the entry only when it is unchanged, so the
-	 * stored offers, including this plugin, stay as they were.
+	 * Test: a persistent object cache cannot compare and swap, so an offer for
+	 * this plugin clears the whole update list. Other plugins stay when this
+	 * plugin has no offer.
 	 *
 	 * @return void
 	 */
-	public function test_deactivation_does_not_replace_external_object_cache(): void {
+	public function test_deactivation_clears_external_object_cache_when_this_plugin_has_an_offer(): void {
 		$this->assertSame(
 			[
-				'response'  => [
-					'bricks-mcp/bricks-mcp.php' => '99.0.0',
-					'other/other.php'           => '1.0.0',
-				],
-				'no_update' => [
-					'bricks-mcp/bricks-mcp.php' => '2.0.0',
-					'third/third.php'           => '3.0.0',
-				],
+				'response'  => null,
+				'no_update' => null,
 			],
 			$this->run_deactivation_fixture( 'ext-object-cache' )
 		);
+		$this->assertSame(
+			[
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			$this->run_deactivation_fixture( 'ext-object-cache-others' )
+		);
+	}
+
+	/**
+	 * Test: deactivation drops a stale "option missing" cache, on one site and
+	 * on multisite, including when a retry finds the offer already gone.
+	 *
+	 * The following read returns the row, and the following write updates that
+	 * row instead of inserting a second sitemeta row.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_serves_the_stored_row_after_a_stale_miss(): void {
+		$written = [
+			'read'   => [
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			'stored' => [
+				'response'  => [ 'other/other.php' => '1.2.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			'rows'   => 1,
+		];
+
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache' ) );
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache-site' ) );
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache-autoload' ) );
+		$written['read'] = [
+			'response'  => [ 'other/other.php' => '1.0.1' ],
+			'no_update' => null,
+		];
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache-retry' ) );
 	}
 
 	/**

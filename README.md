@@ -23,7 +23,7 @@ https://your-site.com/wp-json/mcp/mcp-adapter-default-server
 2. Install and activate the MCP Adapter plugin.
 3. Download the ZIP of the newest **2.x** release from the [GitHub Releases](https://github.com/cristianuibar/bricks-mcp/releases) list, then use Plugins > Add New > Upload Plugin and activate it. Do not take the release marked "Latest": that is the 1.5.x bridge (see [Releases](#releases)).
 
-The plugin folder and slug stay `bricks-mcp`. New releases appear in the normal WordPress update screen. The updater reads GitHub Releases and verifies the ZIP's SHA-256 checksum before WordPress installs it.
+The plugin folder and slug stay `bricks-mcp`. New releases appear in the normal WordPress update screen. The updater reads GitHub Releases and verifies the ZIP's SHA-256 checksum before WordPress installs it. Deactivating the plugin removes its cached update offer. A persistent object cache cannot edit that one entry, so when this plugin has an offer the whole plugin-update cache is cleared until the next update check.
 
 ## Connect your AI client
 

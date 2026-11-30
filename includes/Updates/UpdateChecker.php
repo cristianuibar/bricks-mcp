@@ -433,12 +433,19 @@ final class UpdateChecker {
 	 * Remove this plugin's entries from WordPress's cached plugin updates.
 	 *
 	 * Runs on plugin deactivation: an inactive plugin loads no verifier, so a
-	 * cached offer must not stay installable. Other plugins' offers are kept.
+	 * cached offer must not stay installable.
 	 *
 	 * @return void
 	 */
 	public static function forget_update_offer(): void {
-		if ( wp_using_ext_object_cache() || ( function_exists( 'wp_installing' ) && wp_installing() ) ) {
+		if ( function_exists( 'wp_installing' ) && wp_installing() ) {
+			return;
+		}
+
+		if ( wp_using_ext_object_cache() ) {
+			if ( self::cached_update_offers_plugin( wp_cache_get( 'update_plugins', 'site-transient' ) ) ) {
+				delete_site_transient( 'update_plugins' );
+			}
 			return;
 		}
 
@@ -452,6 +459,9 @@ final class UpdateChecker {
 
 			$updates = maybe_unserialize( $raw );
 			if ( ! self::drop_cached_plugin_entries( $updates ) ) {
+				if ( $attempt > 0 ) {
+					self::refresh_update_plugins_option_cache( $option_name, $updates );
+				}
 				return;
 			}
 
@@ -464,6 +474,19 @@ final class UpdateChecker {
 				return;
 			}
 		}
+	}
+
+	/**
+	 * Whether the cached update record offers an installable release of this plugin.
+	 *
+	 * @param mixed $updates Value of the update_plugins site transient.
+	 * @return bool
+	 */
+	private static function cached_update_offers_plugin( mixed $updates ): bool {
+		return is_object( $updates )
+			&& isset( $updates->response )
+			&& is_array( $updates->response )
+			&& array_key_exists( BRICKS_MCP_PLUGIN_BASENAME, $updates->response );
 	}
 
 	/**
@@ -566,24 +589,55 @@ final class UpdateChecker {
 	}
 
 	/**
-	 * Point the option cache at the value just written.
+	 * Point the option cache at the value just written and drop the negative cache.
 	 *
 	 * @param string $option_name Option name (`_site_transient_update_plugins`).
-	 * @param object $updates     Value written to the row.
+	 * @param mixed  $updates     Value stored for the option.
 	 * @return void
 	 */
-	private static function refresh_update_plugins_option_cache( string $option_name, object $updates ): void {
+	private static function refresh_update_plugins_option_cache( string $option_name, mixed $updates ): void {
 		if ( is_multisite() ) {
-			wp_cache_set( (int) get_current_network_id() . ':' . $option_name, $updates, 'site-options' );
+			$network_id = (int) get_current_network_id();
+			if ( is_object( $updates ) ) {
+				wp_cache_set( $network_id . ':' . $option_name, $updates, 'site-options' );
+			} else {
+				wp_cache_delete( $network_id . ':' . $option_name, 'site-options' );
+			}
+			self::unset_notoptions( $network_id . ':notoptions', 'site-options', $option_name );
 			return;
 		}
 
 		wp_cache_delete( $option_name, 'options' );
+		self::unset_notoptions( 'notoptions', 'options', $option_name );
+
 		$alloptions = wp_cache_get( 'alloptions', 'options' );
-		if ( is_array( $alloptions ) && array_key_exists( $option_name, $alloptions ) ) {
-			$alloptions[ $option_name ] = maybe_serialize( $updates );
-			wp_cache_set( 'alloptions', $alloptions, 'options' );
+		if ( ! is_array( $alloptions ) || ! array_key_exists( $option_name, $alloptions ) ) {
+			return;
 		}
+		if ( is_object( $updates ) ) {
+			$alloptions[ $option_name ] = maybe_serialize( $updates );
+		} else {
+			unset( $alloptions[ $option_name ] );
+		}
+		wp_cache_set( 'alloptions', $alloptions, 'options' );
+	}
+
+	/**
+	 * Remove one option from a negative-cache map.
+	 *
+	 * @param string $cache_key   Cache key of the notoptions map.
+	 * @param string $group       Cache group.
+	 * @param string $option_name Option name stored in the map.
+	 * @return void
+	 */
+	private static function unset_notoptions( string $cache_key, string $group, string $option_name ): void {
+		$notoptions = wp_cache_get( $cache_key, $group );
+		if ( ! is_array( $notoptions ) || ! isset( $notoptions[ $option_name ] ) ) {
+			return;
+		}
+
+		unset( $notoptions[ $option_name ] );
+		wp_cache_set( $cache_key, $notoptions, $group );
 	}
 
 	/**
