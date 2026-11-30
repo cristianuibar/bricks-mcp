@@ -656,8 +656,8 @@ final class Content implements Module {
 				'warning',
 				'multiple_seo_plugins',
 				/* translators: 1: active SEO plugins, 2: SEO plugin bricks-mcp uses */
-				sprintf( __( 'More than one SEO plugin is active (%1$s). bricks-mcp reads and writes %2$s only; the others still print their own tags.', 'bricks-mcp' ), implode( ', ', $names ), $source ),
-				sprintf( 'Ask the site owner to deactivate %s so the page prints one set of SEO tags.', implode( ', ', array_slice( $names, 1 ) ) )
+				sprintf( __( 'More than one SEO plugin is active (%1$s). bricks-mcp reads and writes %2$s only; the others may print their own tags.', 'bricks-mcp' ), implode( ', ', $names ), $source ),
+				sprintf( 'If the published page head carries more than one set of SEO tags, ask the site owner to deactivate %s.', implode( ', ', array_slice( $names, 1 ) ) )
 			);
 		}
 
@@ -676,7 +676,7 @@ final class Content implements Module {
 				'bricks_' . $output['type'] . '_output',
 				/* translators: 1: SEO or Open Graph, 2: SEO plugin name */
 				sprintf( __( 'Bricks settings allow its own %1$s tags next to %2$s, so the page may carry two sets. The published page head decides what is live.', 'bricks-mcp' ), $output['kind'], $source ),
-				sprintf( 'Ask the site owner to %1$s. bricks-mcp never changes global Bricks settings. A %2$s filter that turns the output off only answers on a page request, so this check reads the setting alone; confirm such a filter in the published page head.', $turn_off, $output['filter'] )
+				sprintf( 'If the published page head shows these tags and no page relies on Bricks for a directive such as nosnippet, ask the site owner to %1$s. bricks-mcp never changes global Bricks settings. A %2$s filter that turns the output off only answers on a page request, so this check reads the setting alone; confirm such a filter in the published page head.', $turn_off, $output['filter'] )
 			);
 
 			$stale = $this->bricks_stale_seo_values( $page, $output['settings'] );
@@ -719,7 +719,7 @@ final class Content implements Module {
 
 			$fix = array() !== $robots && array() === $blocking
 				? sprintf( '%1$s. Suggest disabling Bricks SEO output (%2$s) only when another source already emits the directive; otherwise disabling it removes the stored directive from the page.', $fix, $switch )
-				: sprintf( '%1$s, or ask the site owner to %2$s.', $fix, $turn_off );
+				: sprintf( '%1$s, or, if no page relies on Bricks for a directive such as nosnippet, ask the site owner to %2$s.', $fix, $turn_off );
 
 			$warnings[] = $this->seo_warning(
 				array() !== $blocking ? 'error' : 'warning',

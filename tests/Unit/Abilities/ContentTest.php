@@ -1033,7 +1033,7 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'yoast', $read['source'] );
 		$this->assertSame( [ 'yoast', 'slimseo' ], $read['audit']['activeSeoPlugins'] );
 		$this->assertSame( [ 'multiple_seo_plugins' ], array_column( $read['audit']['warnings'], 'type' ) );
-		$this->assertSame( 'More than one SEO plugin is active (Yoast SEO, Slim SEO). bricks-mcp reads and writes Yoast SEO only; the others still print their own tags.', $read['audit']['warnings'][0]['message'] );
+		$this->assertSame( 'More than one SEO plugin is active (Yoast SEO, Slim SEO). bricks-mcp reads and writes Yoast SEO only; the others may print their own tags.', $read['audit']['warnings'][0]['message'] );
 	}
 
 	/**
