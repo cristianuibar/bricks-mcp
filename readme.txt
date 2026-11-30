@@ -115,19 +115,19 @@ No. Uninstalling removes only this plugin's options and transients. It does not 
 No settings change and no action is needed after updating.
 
 New:
-* MCP prompts: `build-section` adds one section to a page with Bricks elements and the site's global classes and CSS variables, and no raw HTML. `restyle-page` maps a plain-language change onto those classes and variables and reports a before/after summary.
+* MCP prompts: `build-section` guides your client through adding a section with Bricks elements and the site's global classes and CSS variables. `restyle-page` guides it through a plain-language style change and asks for a before-and-after summary. Both offer steps only for abilities that are enabled and exposed over MCP, and tell the client to stop when a required ability is unavailable.
 
 Fixes:
-* CSS guard: a style a sanitize filter leaves in an SEO text field is refused, including a filter added after validation, so the styled text is not saved.
+* CSS guard: `update-seo` rejects style markup that remains after text sanitization in supported SEO fields, including when a text-sanitization filter was added after input validation.
 * CSS guard: a quoted link followed by the word "Style", or an unstyled link with a hyphenated attribute, is no longer treated as style markup.
 * SEO update: a field the active plugin cannot store, such as a Slim SEO Twitter title or a Bricks canonical URL, no longer blocks the fields it can store.
-* Slim SEO: clearing a field succeeds only after a fresh read shows the row is gone. A row written meanwhile is kept and reported as changed, and deleting the row refreshes the posts cache so a query does not keep the old record.
-* Rank Math: when a Twitter title or description is not saved, including a clear, the use-Facebook toggle stays as stored, so Rank Math does not show a stale Twitter title. If inheritance stays on, the error names the overrides it ignores.
+* Slim SEO: when a clear empties the record, the record is deleted only if unchanged, or verified as already gone. A conflicting newer save is kept and reported, and a successful deletion invalidates cached post queries.
+* Rank Math: if a Twitter field fails to save or clear, the use-Facebook toggle keeps its current value. When inheritance stays on, the error names any saved overrides Rank Math will ignore.
 * SEO audit: a second SEO plugin, and Bricks meta tags that are still enabled, are described as output that may print. Confirm them in the published page head. The warning no longer advises a change that would drop a live nosnippet.
-* Unsplash import: a retry no longer reports success with this import's photographer name beside another editor's credit URL.
-* Unsplash import: a retry reuses a replacement an editor made private, and looks again for another live copy of the same photo when the one it found was trashed or deleted.
-* Deactivation removes only this plugin's update offer, so other plugins' update notices stay.
-* The 1.x upgrade note names `mcp-adapter-discover-abilities` for `bricks/*` abilities. The adapter's tool list shows them only when they are enabled under Bricks > Settings > AI.
+* Unsplash import: the photographer name and profile URL are stored together, so a retry keeps the credit paired. A later retry can complete a credit saved without a name. If Unsplash cannot refresh a provisional credit, a retry falls back to it only when the caller can read the attachment.
+* Unsplash import: a retry can reuse a replacement made private after lookup if the caller has access. If the replacement was trashed or deleted, the retry searches again and rechecks the original attachment in case it was restored.
+* Deactivation removes this plugin's cached update offer and keeps other plugins' offers when WordPress stores them in the database. With a persistent object cache, or when the selective removal cannot complete, the plugin-update cache is cleared until the next update check.
+* The 1.x upgrade guide points to `mcp-adapter-discover-abilities` to find `bricks/*` abilities enabled under Bricks > Settings > AI, and to `bricks-mcp://guide` for the builder guide.
 
 = 2.0.2 =
 Maintenance release. No settings change and no action is needed after updating.
