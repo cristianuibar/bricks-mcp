@@ -131,7 +131,7 @@ echo PHP_EOL, wp_json_encode(
 PHP;
 
 	protected function setUp(): void {
-		if ( ! in_array( $this->name(), [ 'test_fixtures_left_in_the_checkout_are_ignored_by_git', 'test_run_during_another_leaves_the_earlier_target_alone', 'test_cleanup_that_cannot_put_the_log_back_reports_it', 'test_planted_file_cut_short_leaves_the_log_to_go_back', 'test_directory_the_site_cannot_move_is_checked_in_place', 'test_lost_planting_response_still_puts_the_log_back', 'test_cleanup_while_plant_still_runs_waits_for_it', 'test_cleanup_page_left_in_the_queue_still_runs', 'test_cleanup_request_that_fails_is_made_again', 'test_cleanup_left_undelivered_runs_on_the_next_run', 'test_cleanup_stopped_part_way_runs_again', 'test_cleanup_runs_with_no_room_left_in_the_checkout', 'test_cleanup_over_a_log_larger_than_memory_frees_the_lock' ], true ) && gethostbyname( self::SERVER ) === self::SERVER ) {
+		if ( ! in_array( $this->name(), [ 'test_fixtures_left_in_the_checkout_are_ignored_by_git', 'test_run_during_another_leaves_the_earlier_target_alone', 'test_cleanup_that_cannot_put_the_log_back_reports_it', 'test_planted_file_cut_short_leaves_the_log_to_go_back', 'test_directory_the_site_cannot_move_is_checked_in_place', 'test_lost_planting_response_still_puts_the_log_back', 'test_cleanup_while_plant_still_runs_waits_for_it', 'test_cleanup_page_left_in_the_queue_still_runs', 'test_cleanup_request_that_fails_is_made_again', 'test_cleanup_left_undelivered_runs_on_the_next_run', 'test_cleanup_stopped_part_way_runs_again', 'test_cleanup_runs_with_no_room_left_in_the_checkout', 'test_cleanup_over_a_log_larger_than_memory_frees_the_lock', 'test_lock_left_without_a_mark_does_not_stop_the_next_run', 'test_failed_restore_leaves_the_page_until_the_log_is_back', 'test_cleanup_page_not_renamed_runs_on_the_next_run' ], true ) && gethostbyname( self::SERVER ) === self::SERVER ) {
 			$this->markTestSkipped( 'Needs the wp-env tests site: run npm run test:integration.' );
 		}
 	}
@@ -178,10 +178,6 @@ PHP;
 	/**
 	 * A directory left at the target an earlier run used does not stop the next run's HTTP check.
 	 *
-	 * The case once logged to this one fixed /tmp file, so a directory there failed the probe's
-	 * write before the log was requested. The file such a run logged to is moved aside for the
-	 * run and put back after it, so a reused tests site runs the check instead of skipping it.
-	 *
 	 * Every run starts from that file: whatever the site holds at the path is kept aside and a
 	 * regular file takes its place, so a fresh site does not pass by making the directory alone.
 	 * A directory the site cannot move aside, such as a root-owned one in the sticky /tmp, is
@@ -189,7 +185,7 @@ PHP;
 	 */
 	public function test_directory_at_an_earlier_target_does_not_stop_the_symlink_check(): void {
 		$this->check_at_earlier_target(
-			'/tmp/bricks-mcp-access-test.log',
+			'/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) . '.log',
 			fn ( string $code, string $before = '', bool $keep = false ): string => $this->run_on_server( self::SERVER, $code, $keep, $before ),
 			fn () => $this->assert_symlinked_outside_log_denied(),
 			$this->server_request( self::SERVER )
@@ -871,6 +867,183 @@ PHP;
 	}
 
 	/**
+	 * @return void
+	 */
+	public function test_lock_left_without_a_mark_does_not_stop_the_next_run(): void {
+		$folder = sys_get_temp_dir() . '/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$path   = "{$folder}/bricks-mcp-access-test.log";
+		$log    = "The site's own log\n";
+		mkdir( $folder );
+		file_put_contents( $path, $log );
+		$steps = self::earlier_target_steps( $path );
+		$this->assertSame( 1, preg_match( '/\.ticket-([a-f0-9]{16})/', $steps['enter'], $ticket ) );
+
+		try {
+			mkdir( "{$path}.lock" );
+			file_put_contents( "{$path}.lock/other", '' );
+			self::run_here( $steps['recover'] );
+			clearstatcache();
+			$this->assertDirectoryExists( "{$path}.lock", 'Recover removed a lock another run had marked.' );
+			unlink( "{$path}.lock/other" );
+			file_put_contents( "{$path}.ticket-{$ticket[1]}", '' );
+			self::run_here( $steps['recover'] );
+			clearstatcache();
+			$this->assertFileDoesNotExist( "{$path}.ticket-{$ticket[1]}" );
+			$this->assertDirectoryDoesNotExist( "{$path}.lock" );
+			$planting = self::run_here( $steps['enter'] . $steps['plant'] );
+			$this->assertSame( 'planted held', $planting );
+			$restored = self::run_here( $steps['restore']( $planting, '' ) );
+
+			clearstatcache();
+			$this->assertSame( 'back', $restored );
+			$this->assertSame( [ $path ], glob( "{$folder}/*" ), "The run left more than the log in {$folder}." );
+			$this->assertSame( $log, file_get_contents( $path ) );
+		} finally {
+			foreach ( glob( "{$path}.lock/*" ) ?: [] as $left ) {
+				unlink( $left );
+			}
+			foreach ( glob( "{$folder}/*" ) ?: [] as $left ) {
+				is_dir( $left ) ? rmdir( $left ) : unlink( $left );
+			}
+			is_dir( $folder ) && rmdir( $folder );
+		}
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_failed_restore_leaves_the_page_until_the_log_is_back(): void {
+		$folder   = sys_get_temp_dir() . '/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$path     = "{$folder}/bricks-mcp-access-test.log";
+		$log      = "The site's own log\n";
+		$checkout = dirname( __DIR__, 2 );
+		mkdir( $folder );
+		file_put_contents( $path, $log );
+		$tag     = substr( md5( $path ), 0, 16 );
+		$pages   = [];
+		$request = static function ( string $page ) use ( &$pages, $checkout ): array {
+			$file    = $checkout . '/' . $page;
+			$pages[] = $file;
+			return [ 200, (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $file ) ) ];
+		};
+		$run     = function ( string $code, string $before = '', bool $keep = false ) use ( $request ): string {
+			return $this->run_page( $code, $request, $keep, $before );
+		};
+
+		try {
+			try {
+				$this->check_at_earlier_target(
+					$path,
+					$run,
+					function () use ( $path ): void {
+						file_put_contents( "{$path}/blocker", 'x' );
+					},
+					$request
+				);
+				$this->fail( 'The restore reported the log back while the path was still taken.' );
+			} catch ( AssertionFailedError $e ) {
+				$this->assertStringContainsString( 'did not come back', $e->getMessage() );
+			}
+
+			clearstatcache();
+			$this->assertDirectoryExists( "{$path}.lock" );
+			$left = array_merge(
+				glob( "{$checkout}/bricks-mcp-access-test-cleanup-{$tag}-*.php" ) ?: [],
+				glob( "{$checkout}/bricks-mcp-access-test-pending-{$tag}-*.php" ) ?: []
+			);
+			$this->assertNotEmpty( $left, 'The failed restore removed its page.' );
+			unlink( "{$path}/blocker" );
+			$this->check_at_earlier_target( $path, $run, static fn () => null, $request );
+
+			clearstatcache();
+			$this->assertSame( [ $path ], glob( "{$folder}/*" ), "The replay left more than the log in {$folder}." );
+			$this->assertSame( $log, file_get_contents( $path ) );
+			$left = array_merge(
+				glob( "{$checkout}/bricks-mcp-access-test-cleanup-{$tag}-*.php" ) ?: [],
+				glob( "{$checkout}/bricks-mcp-access-test-pending-{$tag}-*.php" ) ?: []
+			);
+			$this->assertSame( [], $left, 'The restore left its page after the log was back.' );
+		} finally {
+			is_file( "{$path}/blocker" ) && unlink( "{$path}/blocker" );
+			foreach ( $pages as $page ) {
+				is_file( $page ) && unlink( $page );
+			}
+			foreach ( array_merge(
+				glob( "{$checkout}/bricks-mcp-access-test-cleanup-{$tag}-*.php" ) ?: [],
+				glob( "{$checkout}/bricks-mcp-access-test-pending-{$tag}-*.php" ) ?: []
+			) as $page ) {
+				is_file( $page ) && unlink( $page );
+			}
+			foreach ( glob( "{$path}.lock/*" ) ?: [] as $left ) {
+				unlink( $left );
+			}
+			foreach ( glob( "{$path}/*" ) ?: [] as $left ) {
+				unlink( $left );
+			}
+			foreach ( glob( "{$folder}/*" ) ?: [] as $left ) {
+				is_dir( $left ) ? rmdir( $left ) : unlink( $left );
+			}
+			is_dir( $folder ) && rmdir( $folder );
+		}
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_cleanup_page_not_renamed_runs_on_the_next_run(): void {
+		if ( 1 === getmypid() || is_dir( '/proc/9999999' ) ) {
+			$this->markTestSkipped( 'Needs a finished pid and a live pid that is not this run.' );
+		}
+
+		$folder   = sys_get_temp_dir() . '/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$path     = "{$folder}/bricks-mcp-access-test.log";
+		$log      = "The site's own log\n";
+		$checkout = dirname( __DIR__, 2 );
+		mkdir( $folder );
+		file_put_contents( $path, $log );
+		$steps  = self::earlier_target_steps( $path );
+		$tag    = substr( md5( $path ), 0, 16 );
+		$marker = "{$folder}/stolen";
+		$live   = $this->write_page( 'file_put_contents( ' . var_export( $marker, true ) . ", '' );", '', "pending-{$tag}-1" );
+		self::run_here( $steps['enter'] . $steps['plant'] );
+		$replay  = $this->write_page( $steps['recover'], '', "pending-{$tag}-9999999" );
+		$pages   = [ $checkout . '/' . $live, $checkout . '/' . $replay ];
+		$request = static function ( string $page ) use ( &$pages, $checkout ): array {
+			$file    = $checkout . '/' . $page;
+			$pages[] = $file;
+			return [ 200, (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $file ) ) ];
+		};
+
+		try {
+			$this->check_at_earlier_target(
+				$path,
+				fn ( string $code, string $before = '', bool $keep = false ): string => $this->run_page( $code, $request, $keep, $before ),
+				static fn () => null,
+				$request
+			);
+
+			clearstatcache();
+			$this->assertFileDoesNotExist( $marker, 'A run still going had its page replayed.' );
+			$this->assertFileDoesNotExist( $checkout . '/' . $replay );
+			$this->assertFileExists( $checkout . '/' . $live );
+			$this->assertSame( [ $path ], glob( "{$folder}/*" ), "The runs left more than the log in {$folder}." );
+			$this->assertSame( $log, file_get_contents( $path ) );
+		} finally {
+			foreach ( $pages as $page ) {
+				is_file( $page ) && unlink( $page );
+			}
+			is_file( $marker ) && unlink( $marker );
+			foreach ( glob( "{$path}.lock/*" ) ?: [] as $left ) {
+				unlink( $left );
+			}
+			foreach ( glob( "{$folder}/*" ) ?: [] as $left ) {
+				is_dir( $left ) ? rmdir( $left ) : unlink( $left );
+			}
+			is_dir( $folder ) && rmdir( $folder );
+		}
+	}
+
+	/**
 	 * A directory at the earlier target that the site cannot move aside is checked in place, as before the planted file.
 	 *
 	 * A root-owned directory in the sticky /tmp cannot be renamed by the web server's user, so no
@@ -1341,15 +1514,16 @@ PHP;
 	 *
 	 * The page deletes itself before running the code, like the probe, so it runs once and a
 	 * run stopped while the server runs it leaves nothing in the checkout. $before runs first, on
-	 * every request, so it must leave nothing to undo when the page then stops. A cleanup's page
-	 * deletes itself only once its code has run to the end, so a page stopped part way runs again;
-	 * $cleanup, when not '', is the part of its name after the prefix that says it is one.
+	 * every request, so it must leave nothing to undo when the page then stops. $cleanup, when
+	 * not '', is the part of its name after the prefix that says it is one.
 	 *
 	 * @return string Its path in the checkout.
 	 */
 	private function write_page( string $code, string $before = '', string $cleanup = '' ): string {
 		$page = 'bricks-mcp-access-test-' . ( '' === $cleanup ? '' : "{$cleanup}-" ) . bin2hex( random_bytes( 8 ) ) . '.php';
-		$code = '' !== $cleanup ? "{$code}\n@unlink( __FILE__ );" : "if ( ! @unlink( __FILE__ ) ) {\n\thttp_response_code( 500 );\n\texit( 'The page could not delete itself.' );\n}\n{$code}";
+		if ( '' === $cleanup ) {
+			$code = "if ( ! @unlink( __FILE__ ) ) {\n\thttp_response_code( 500 );\n\texit( 'The page could not delete itself.' );\n}\n{$code}";
+		}
 		$file = dirname( __DIR__, 2 ) . '/' . $page;
 		$code = "<?php\n{$before}\n{$code}\n";
 		if ( strlen( $code ) !== ( $this->checkout_full ? false : file_put_contents( $file, $code ) ) ) {
@@ -1495,7 +1669,7 @@ PHP;
 		// made its ticket, so its page has not deleted itself and the caller deleted it: that plant changes nothing.
 		// Got first, the ticket is deleted, so plant cannot move it into the lock and changes nothing either.
 		$recover = "\$locked = @fopen( {$ticket}, 'r' ) ?: @fopen( {$mark}, 'r' );\n"
-			. "if ( \$locked && flock( \$locked, LOCK_EX ) ) {\n\tclearstatcache();\n\tif ( ! file_exists( {$mark} ) ) {\n\t\t@unlink( {$ticket} );\n\t} else {\n"
+			. "if ( \$locked && flock( \$locked, LOCK_EX ) ) {\n\tclearstatcache();\n\tif ( ! file_exists( {$mark} ) ) {\n\t\t@unlink( {$ticket} );\n\t\t@rmdir( {$lock} );\n\t} else {\n"
 			// What plant and swap left on the disk: only this run's files hold old_log, and only this run keeps anything as held or aside.
 			// A run stopped part way leaves what it has not undone yet, so recover can run again.
 			. "\t\t\$moved = file_exists( {$aside} ) || is_link( {$aside} );\n\t\t\$kept = file_exists( {$held} ) || is_link( {$held} ) ? 'held' : 'none';\n"
@@ -1503,7 +1677,8 @@ PHP;
 			. "\t\t\$dir = \$moved && is_dir( {$earlier} ) && ! is_link( {$earlier} ) ? 'made' : '';\n\t\t\$file = \$moved ? 'moved' : '';\n"
 			. $undo . "\t}\n}\n"
 			// What a cleanup stopped after it freed the lock left of it.
-			. "@unlink( {$freed_mark} );\n@rmdir( {$freed} );\n";
+			. "@unlink( {$freed_mark} );\n@rmdir( {$freed} );\n@rmdir( {$lock} );\nclearstatcache();\n"
+			. 'if ( ! ( file_exists( ' . $lock . ' ) || is_link( ' . $lock . ' ) || file_exists( ' . $ticket . ' ) || is_link( ' . $ticket . ' ) || file_exists( ' . $mark . ' ) || is_link( ' . $mark . ' ) || file_exists( ' . $held . ' ) || is_link( ' . $held . ' ) || file_exists( ' . $aside . ' ) || is_link( ' . $aside . ' ) || file_exists( ' . $freed . ' ) || is_link( ' . $freed . ' ) ) ) {' . "\n\t@unlink( __FILE__ );\n}\n";
 
 		return [
 			'plant'   => "if ( ! @mkdir( {$lock} ) ) {\n\texit( 'busy' );\n}\nif ( ! @rename( {$ticket}, {$mark} ) ) {\n\trmdir( {$lock} );\n\texit( 'blocked none' );\n}\n\$held = ( file_exists( {$earlier} ) || is_link( {$earlier} ) ) && @rename( {$earlier}, {$held} );\n"
@@ -1528,8 +1703,7 @@ PHP;
 	 *
 	 * With $request, the cleanup runs as a page written before plant, so it needs no room in the
 	 * checkout once plant has run, and a cleanup page an earlier run on $path could not get to the
-	 * server runs first, so the lock it left does not stop this run. Pages for other paths, such
-	 * as the tests site's own while a test here runs, are left to their runs.
+	 * server runs first, so the lock it left does not stop this run.
 	 *
 	 * @param \Closure(string, string=, bool=): string     $run     Runs PHP on the site like run_on_server() and returns what it prints.
 	 * @param \Closure(): void                             $check   The check to run with the directory at $path.
@@ -1538,19 +1712,29 @@ PHP;
 	private function check_at_earlier_target( string $path, \Closure $run, \Closure $check, ?\Closure $request = null ): void {
 		$steps    = self::earlier_target_steps( $path );
 		$checkout = dirname( __DIR__, 2 ) . '/';
-		$tag      = substr( md5( $path ), 0, 16 );
-		$pending  = '';
+		$tag     = substr( md5( $path ), 0, 16 );
+		$pending = '';
 		if ( null !== $request ) {
-			foreach ( glob( "{$checkout}bricks-mcp-access-test-cleanup-{$tag}-*.php" ) as $left ) {
+			$own  = (string) getmypid();
+			$left = array_merge(
+				glob( "{$checkout}bricks-mcp-access-test-cleanup-*.php" ) ?: [],
+				glob( "{$checkout}bricks-mcp-access-test-pending-*.php" ) ?: []
+			);
+			foreach ( $left as $file ) {
+				if ( ! preg_match( '/^bricks-mcp-access-test-(cleanup|pending)-[a-f0-9]{16}-(\d{1,10})-[a-f0-9]+\.php$/', basename( $file ), $match ) ) {
+					continue;
+				}
+				if ( 'pending' === $match[1] && $match[2] !== $own && is_dir( "/proc/{$match[2]}" ) ) {
+					continue;
+				}
 				try {
-					$this->request_page( basename( $left ), $request, true );
+					$this->request_page( basename( $file ), $request, true );
 				} catch ( \Throwable $e ) {
 					// Still not run: the lock it would free makes plant report busy below.
 					continue;
 				}
 			}
-			// Named so that no run takes it for a cleanup left behind until this run's cleanup comes.
-			$pending = $this->write_page( $steps['recover'], '', "pending-{$tag}" );
+			$pending = $this->write_page( $steps['recover'], '', "pending-{$tag}-{$own}" );
 		}
 
 		try {
@@ -1572,7 +1756,9 @@ PHP;
 				$restored = self::undo_earlier_target( $steps, $run );
 			} else {
 				$cleanup = str_replace( "-pending-{$tag}-", "-cleanup-{$tag}-", $pending );
-				$this->assertTrue( rename( $checkout . $pending, $checkout . $cleanup ), "Could not name the cleanup page {$pending} as one." );
+				if ( ! @rename( $checkout . $pending, $checkout . $cleanup ) ) {
+					$cleanup = $pending;
+				}
 				$restored = $this->request_page( $cleanup, $request, true );
 			}
 		}
