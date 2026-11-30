@@ -350,12 +350,11 @@ final class Media implements Module {
 				: 'https://unsplash.com'
 		);
 
-		// A name saved by a release before the combined credit row, or by a repair that finished meanwhile, is kept
-		// rather than erased or replaced by a response without one. It is not written back to its own row, so a name
-		// another retry corrects after this read stays there.
-		$keeps_name = null !== $existing_id && '' === $photographer;
-		if ( $keeps_name ) {
-			$photographer = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true );
+		$write_name  = '' !== $photographer;
+		$stored_url  = null !== $existing_id ? get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) : '';
+		$stored_name = null !== $existing_id ? get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true ) : '';
+		if ( '' === $photographer && is_string( $stored_url ) && '' !== $stored_url && $stored_url === $photographer_url && is_string( $stored_name ) ) {
+			$photographer = $stored_name;
 		}
 
 		if ( null !== $existing_id ) {
@@ -408,7 +407,7 @@ final class Media implements Module {
 
 			// The attachment may already be in use, so a failure here keeps it for the next retry. A legacy attachment is
 			// returned as it is, since its credit is only a backfill.
-			$recorded = $this->record_unsplash_attribution( $existing_id, $photographer, $photographer_url, ! $keeps_name );
+			$recorded = $this->record_unsplash_attribution( $existing_id, $photographer, $photographer_url, $write_name );
 			if ( is_wp_error( $recorded ) ) {
 				return $pending ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 			}
