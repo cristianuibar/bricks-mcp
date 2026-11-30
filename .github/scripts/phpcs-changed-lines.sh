@@ -49,6 +49,8 @@ def in_lint_scope(path, excludes):
         return False
     if rel.startswith("vendor/") or rel.startswith("tests/"):
         return False
+    if any(part.startswith(".") for part in rel.split("/")):
+        return False
     probes = (rel, "/" + rel)
     for compiled in excludes:
         for probe in probes:
@@ -113,7 +115,7 @@ for path in files:
         changed[path].update(range(start, start + count))
 
 with open(report_path, encoding="utf-8") as fh:
-    data = json.load(fh)
+    data = json.load(fh, strict=False)
 
 blocking = []
 # PHPCS JSON keys "files" by the (absolute) file path; values carry no name.
