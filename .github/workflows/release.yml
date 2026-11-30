@@ -92,10 +92,7 @@ jobs:
           grep 'Stable tag:' readme.txt | head -1
 
       - name: Build plugin ZIP
-        run: |
-          mkdir -p build/bricks-mcp
-          rsync -a --exclude-from=.github/release-excludes.txt ./ build/bricks-mcp/
-          cd build && zip -r "bricks-mcp.zip" bricks-mcp/
+        run: bash .github/scripts/build-release-zip.sh build
 
       - name: Generate SHA-256 checksum
         run: |
