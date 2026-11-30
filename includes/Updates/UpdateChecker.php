@@ -459,9 +459,7 @@ final class UpdateChecker {
 
 			$updates = maybe_unserialize( $raw );
 			if ( ! self::drop_cached_plugin_entries( $updates ) ) {
-				if ( $attempt > 0 ) {
-					self::refresh_update_plugins_option_cache( $option_name, $updates );
-				}
+				self::refresh_update_plugins_option_cache( $option_name, $updates );
 				return;
 			}
 
