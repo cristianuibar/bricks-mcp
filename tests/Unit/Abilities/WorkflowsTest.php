@@ -10,7 +10,9 @@ declare(strict_types=1);
 
 namespace BricksMCP\Tests\Unit\Abilities;
 
+use BricksMCP\Abilities\Guide;
 use BricksMCP\Abilities\Registrar;
+use BricksMCP\Options;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -268,5 +270,81 @@ final class WorkflowsTest extends TestCase {
 		foreach ( array_unique( $matches[0] ) as $referenced ) {
 			$this->assertContains( $referenced, $known, $name . ' names an ability that does not exist: ' . $referenced );
 		}
+	}
+
+	public function test_whitespace_only_requests_are_rejected_before_a_prompt_is_built(): void {
+		$cases = [
+			[ 'bricks-mcp/build-section', [ 'page_id' => '7', 'description' => '   ' ], 'bricks_mcp_invalid_description' ],
+			[ 'bricks-mcp/restyle-page', [ 'page_id' => '7', 'style_changes' => " \n\t " ], 'bricks_mcp_invalid_style_changes' ],
+		];
+
+		foreach ( $cases as [ $name, $arguments, $code ] ) {
+			$result = $this->run_prompt( $name, $arguments );
+
+			$this->assertInstanceOf( \WP_Error::class, $result, $name );
+			$this->assertSame( $code, $result->get_error_code(), $name );
+		}
+	}
+
+	/**
+	 * @param string                $name      Ability name.
+	 * @param array<string, string> $arguments Prompt arguments besides page_id.
+	 */
+	#[DataProvider( 'valid_arguments' )]
+	public function test_size_variables_are_css_length_strings_and_colors_stay_objects( string $name, array $arguments ): void {
+		$text = $this->text_of( $this->run_prompt( $name, [ 'page_id' => '7' ] + $arguments ) );
+
+		$this->assertStringContainsString( '{"raw": "var(--name)"}', $text );
+		$this->assertStringContainsString( 'CSS length string', $text );
+		$this->assertStringContainsString( '"var(--space-m)"', $text );
+		$this->assertStringNotContainsString( 'colors and sizes ({"raw": "var(--name)"})', $text );
+	}
+
+	public function test_restyle_uses_grid_gap_on_layout_elements_and_gap_only_on_flex_content(): void {
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/restyle-page',
+				[
+					'page_id'       => '7',
+					'style_changes' => 'More space between the cards',
+				]
+			)
+		);
+
+		$this->assertStringContainsString( 'section, container, block or div set the gap with _gridGap', $text );
+		$this->assertStringContainsString( 'other elements use _gap only for flex', $text );
+		$this->assertStringNotContainsString( '_margin, _gap, _typography', $text );
+	}
+
+	/**
+	 * @param string                $name      Ability name.
+	 * @param array<string, string> $arguments Prompt arguments besides page_id.
+	 */
+	#[DataProvider( 'valid_arguments' )]
+	public function test_diagnose_page_is_named_only_when_that_ability_is_enabled( string $name, array $arguments ): void {
+		$enabled = $this->text_of( $this->run_prompt( $name, [ 'page_id' => '7' ] + $arguments ) );
+		$this->assertStringContainsString( 'bricks-mcp/diagnose-page', $enabled );
+
+		update_option( Options::OPTION, [ 'disabled_abilities' => [ 'bricks-mcp/diagnose-page' ] ] );
+
+		$disabled = $this->text_of( $this->run_prompt( $name, [ 'page_id' => '7' ] + $arguments ) );
+		$this->assertStringNotContainsString( 'bricks-mcp/diagnose-page', $disabled );
+	}
+
+	public function test_start_here_pointer_includes_build_section_when_it_is_the_only_enabled_ability(): void {
+		$disabled = array_values(
+			array_filter(
+				array_keys( Registrar::definitions() ),
+				static fn( string $name ): bool => 'bricks-mcp/build-section' !== $name
+			)
+		);
+		update_option( Options::OPTION, [ 'disabled_abilities' => $disabled ] );
+
+		$text = ( new Guide() )->append_start_here_pointer( '# Start' );
+
+		$this->assertStringContainsString( '`bricks-mcp/build-section`', $text );
+		$this->assertStringContainsString( 'bricks-mcp-build-section', $text );
+		$this->assertStringNotContainsString( 'bricks-mcp/diagnose-page', $text );
+		$this->assertStringNotContainsString( 'adds these abilities', $text );
 	}
 }

@@ -139,17 +139,21 @@ final class Guide implements Module {
 			}
 		}
 
-		if ( [] === $lines ) {
+		$references = $this->reference_lines();
+
+		if ( [] === $lines && [] === $references ) {
 			return [];
 		}
 
-		array_unshift( $lines, 'The Bricks MCP Extensions plugin adds these abilities for what Bricks does not cover:' );
+		if ( [] !== $lines ) {
+			array_unshift( $lines, 'The Bricks MCP Extensions plugin adds these abilities for what Bricks does not cover:' );
 
-		if ( Options::is_ability_enabled( 'bricks-mcp/diagnose-page' ) ) {
-			$lines[] = 'Run `bricks-mcp/diagnose-page` before editing an existing page and after a large write.';
+			if ( Options::is_ability_enabled( 'bricks-mcp/diagnose-page' ) ) {
+				$lines[] = 'Run `bricks-mcp/diagnose-page` before editing an existing page and after a large write.';
+			}
 		}
 
-		return array_merge( $lines, $this->reference_lines() );
+		return array_merge( $lines, $references );
 	}
 
 	/**
