@@ -33,7 +33,7 @@ Every ability needs the same access as the Bricks builder: you can only touch po
 
 Read-only lint of one page, header or footer template. Input: `postId`, optional `area` (`content`, `header`, `footer`) as a guard; a mismatch returns an error.
 
-Run it before editing an existing page and again after a large write. Each issue has `elementId` (null for page-level issues), `severity` (`error` or `warning`), `type`, `message` and `fix`. The fix names the Bricks ability that applies it. `status` is `clean`, `warnings` or `errors`.
+Run it before editing an existing page and again after a large write. Each issue has `elementId` (null for page-level issues), `severity` (`error`, `warning` or `info`), `type`, `message` and `fix`. The fix names the Bricks ability that applies it. `status` is `clean`, `warnings` or `errors`.
 
 Issue types:
 
@@ -47,6 +47,9 @@ Issue types:
 - `script_missing_tags`: `customScriptsHeader`, `customScriptsBodyHeader` or `customScriptsBodyFooter` holds JavaScript without `<script>` tags.
 - `missing_wp_reset_postdata`: a code element runs `WP_Query` without `wp_reset_postdata()`.
 - `orphaned_child`: an element lists a child that does not exist. `bricks/set-page-elements` replaces the whole page, so read the complete tree with `bricks/get-page-elements`, remove only the dangling id, and send the complete tree back with `expectedDocumentDigest` from that read.
+- `link_without_accessible_name`: a linked `icon`, a linked `image` whose alt is empty (no `altText` and no alt on the attachment), or a linked `button` or `text-link` without text, and no `ariaLabel` or `title` on the element or its link and no `aria-label`, `aria-labelledby` or `title` in `_attributes`. Set `link.ariaLabel` with `bricks/update-element`, or alt text on the image.
+- `placeholder_link`: a `button` or `text-link` whose external link URL is `#` or empty, and no click interaction handles it. Set the real destination with `bricks/update-element`.
+- `logo_text_mismatch` (`info`): a `logo` whose `logoText` is a domain other than the site's home URL. Bricks prints it as the logo alt text.
 - `phantom_content`: a header or footer template also has content in the page content meta; Bricks ignores it.
 - `multiple_seo_plugins`, `bricks_seo_output`, `bricks_opengraph_output`, `bricks_seo_stale_values`, `bricks_opengraph_stale_values`: stored settings indicate possible SEO or Open Graph output next to the active SEO plugin's own, as `bricks-mcp/get-seo` warns. Check the published page head before reporting a directive as live. The two `_stale_values` issues also carry the Bricks page settings in `staleValues`. Checked for pages, not header or footer templates.
 

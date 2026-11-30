@@ -42,6 +42,13 @@ final class Quality implements Module {
 
 	private const INVALID_ID = '(invalid id)';
 
+	private const LINK_ELEMENTS = [ 'icon', 'image', 'button', 'text-link' ];
+
+	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'aria-labelledby', 'title' ];
+
+	// Group 1 is the host, so a message prints only domain characters from the stored text.
+	private const DOMAIN_PATTERN = '/^(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?::\d{1,5})?(?:\/\S*)?\z/i';
+
 	private const REPLACED_KEYS = [
 		'_maxWidth'          => [ '_widthMax', 'max-width' ],
 		'_textAlign'         => [ '_typography["text-align"]', 'text-align' ],
@@ -70,7 +77,7 @@ final class Quality implements Module {
 	private function diagnose_page_definition(): array {
 		return [
 			'label'               => __( 'Diagnose Bricks page', 'bricks-mcp' ),
-			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), query loops without query.objectType (Bricks rejects every write to the page with invalid_query_shape until it is set), children that point to missing elements and header or footer content stored in the page content meta. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Other structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
+			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), query loops without query.objectType (Bricks rejects every write to the page with invalid_query_shape until it is set), children that point to missing elements, header or footer content stored in the page content meta, linked icons, images and buttons without an accessible name, buttons and text links to "#" or an empty URL, and a logo text that is another domain. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Other structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
 			'category'            => 'bricks-mcp-qa',
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -604,7 +611,10 @@ final class Quality implements Module {
 				$this->lint_colors( $id, $settings, $context['tokens'] ),
 				$this->lint_class_references( $id, $settings, $context['classIds'] ),
 				$this->lint_breakpoint_keys( $id, $settings, $context ),
-				$this->lint_mobile_padding( $id, $name, $settings, $context['breakpoints'] )
+				$this->lint_mobile_padding( $id, $name, $settings, $context['breakpoints'] ),
+				$this->lint_link_name( $id, $name, $settings ),
+				$this->lint_placeholder_link( $id, $name, $settings ),
+				$this->lint_logo_text( $id, $name, $settings )
 			);
 		}
 
@@ -926,6 +936,197 @@ final class Quality implements Module {
 				sprintf( 'Call bricks/update-element for %1$s and add _padding:%2$s.', $id, $target )
 			),
 		];
+	}
+
+	/**
+	 * Linked icons, images, buttons and text links that render no accessible name.
+	 *
+	 * @param string               $id       Element ID.
+	 * @param string               $name     Element type.
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function lint_link_name( string $id, string $name, array $settings ): array {
+		$link = $this->link_of( $name, $settings );
+
+		if ( null === $link || $this->has_link_name( $settings, $link ) ) {
+			return [];
+		}
+
+		if ( 'image' === $name ) {
+			$alt = $this->image_alt( $settings );
+
+			if ( null === $alt || '' !== $alt ) {
+				return [];
+			}
+
+			$attachment = (int) ( $settings['image']['id'] ?? 0 );
+			$fix        = $attachment > 0
+				? sprintf( 'Give attachment %2$d alt text in the media library, or call bricks/update-element for %1$s and set altText.', $id, $attachment )
+				: sprintf( 'Call bricks/update-element for %s and set altText.', $id );
+		} elseif ( 'icon' === $name || '' === trim( wp_strip_all_tags( is_string( $settings['text'] ?? null ) ? $settings['text'] : '' ) ) ) {
+			$fix = sprintf( 'Call bricks/update-element for %s and set link.ariaLabel to the link destination, for example "My account". Send the complete current link with ariaLabel added.', $id );
+		} else {
+			return [];
+		}
+
+		return [
+			$this->issue(
+				$id,
+				'warning',
+				'link_without_accessible_name',
+				sprintf( 'Element %1$s (%2$s) is a link without text, aria-label or image alt, so screen readers announce it without a name.', $id, $name ),
+				$fix
+			),
+		];
+	}
+
+	/**
+	 * Buttons and text links whose link goes nowhere.
+	 *
+	 * @param string               $id       Element ID.
+	 * @param string               $name     Element type.
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function lint_placeholder_link( string $id, string $name, array $settings ): array {
+		$link = in_array( $name, [ 'button', 'text-link' ], true ) ? $this->link_of( $name, $settings ) : null;
+
+		if ( null === $link || ! in_array( $link['type'] ?? 'external', [ '', 'external' ], true ) || $this->has_click_interaction( $settings ) ) {
+			return [];
+		}
+
+		$url = is_string( $link['url'] ?? null ) ? trim( $link['url'] ) : '';
+
+		if ( '' !== $url && '#' !== $url ) {
+			return [];
+		}
+
+		return [
+			$this->issue(
+				$id,
+				'warning',
+				'placeholder_link',
+				sprintf( 'Element %1$s (%2$s) links to "%3$s", which goes nowhere.', $id, $name, $url ),
+				sprintf( 'Call bricks/update-element for %s and set link.url to the real destination, or link.type "internal" with a postId. Send the complete current link with the change.', $id )
+			),
+		];
+	}
+
+	/**
+	 * A logo text that is a domain other than the site's own, printed as the logo's alt text.
+	 *
+	 * @param string               $id       Element ID.
+	 * @param string               $name     Element type.
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function lint_logo_text( string $id, string $name, array $settings ): array {
+		if ( 'logo' !== $name || ! is_string( $settings['logoText'] ?? null ) || ! preg_match( self::DOMAIN_PATTERN, trim( $settings['logoText'] ), $match ) ) {
+			return [];
+		}
+
+		$host = strtolower( $match[1] );
+		$home = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+
+		if ( preg_replace( '/^www\./', '', $host ) === preg_replace( '/^www\./', '', $home ) ) {
+			return [];
+		}
+
+		return [
+			$this->issue(
+				$id,
+				'info',
+				'logo_text_mismatch',
+				sprintf( 'Element %1$s: logoText is the domain %2$s, not this site (%3$s). Bricks prints it as the logo alt text.', $id, $host, $home ),
+				sprintf( 'Call bricks/update-element for %s and set logoText to the site or brand name.', $id )
+			),
+		];
+	}
+
+	/**
+	 * Link settings of an element that renders a link; null when it renders none.
+	 *
+	 * An image stores the link target in link (lightbox, media, attachment or url) and the URL in url.
+	 *
+	 * @param string               $name     Element type.
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return array<string, mixed>|null
+	 */
+	private function link_of( string $name, array $settings ): ?array {
+		if ( ! in_array( $name, self::LINK_ELEMENTS, true ) ) {
+			return null;
+		}
+
+		if ( 'image' === $name ) {
+			return is_string( $settings['link'] ?? null ) && '' !== $settings['link'] ? ( is_array( $settings['url'] ?? null ) ? $settings['url'] : [] ) : null;
+		}
+
+		return is_array( $settings['link'] ?? null ) && [] !== $settings['link'] ? $settings['link'] : null;
+	}
+
+	/**
+	 * Whether an aria-label or title names the element or its link.
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @param array<string, mixed> $link     Link settings.
+	 * @return bool
+	 */
+	private function has_link_name( array $settings, array $link ): bool {
+		foreach ( [ $settings, $link ] as $source ) {
+			foreach ( [ 'ariaLabel', 'title' ] as $key ) {
+				if ( is_string( $source[ $key ] ?? null ) && '' !== trim( $source[ $key ] ) ) {
+					return true;
+				}
+			}
+		}
+
+		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
+			if ( is_array( $attribute ) && in_array( strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ), self::LINK_NAME_ATTRIBUTES, true ) && '' !== trim( (string) ( $attribute['value'] ?? '' ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Alt text an image element renders: altText, else the attachment alt; null when it comes from dynamic data.
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return string|null
+	 */
+	private function image_alt( array $settings ): ?string {
+		if ( is_string( $settings['altText'] ?? null ) && '' !== trim( $settings['altText'] ) ) {
+			return trim( $settings['altText'] );
+		}
+
+		$image = is_array( $settings['image'] ?? null ) ? $settings['image'] : [];
+
+		if ( ! empty( $image['useDynamicData'] ) ) {
+			return null;
+		}
+
+		$attachment = (int) ( $image['id'] ?? 0 );
+		$alt        = $attachment > 0 ? get_post_meta( $attachment, '_wp_attachment_image_alt', true ) : '';
+
+		return is_string( $alt ) ? trim( $alt ) : '';
+	}
+
+	/**
+	 * Whether an interaction runs on click, so a "#" link may only be the trigger of a popup or toggle.
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return bool
+	 */
+	private function has_click_interaction( array $settings ): bool {
+		foreach ( (array) ( $settings['_interactions'] ?? [] ) as $interaction ) {
+			if ( is_array( $interaction ) && 'click' === ( $interaction['trigger'] ?? null ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

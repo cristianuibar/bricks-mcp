@@ -309,6 +309,116 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * Element row for the link checks.
+	 *
+	 * @param string               $id       Element id.
+	 * @param string               $name     Element type.
+	 * @param array<string, mixed> $settings Settings.
+	 * @return array<string, mixed>
+	 */
+	private function element( string $id, string $name, array $settings ): array {
+		return [
+			'id'       => $id,
+			'name'     => $name,
+			'parent'   => 0,
+			'children' => [],
+			'settings' => $settings,
+		];
+	}
+
+	/**
+	 * Linked icons, images and text-less buttons without a name were reported clean (#656).
+	 *
+	 * @return void
+	 */
+	public function test_links_without_an_accessible_name_are_warnings(): void {
+		$account = [
+			'type' => 'external',
+			'url'  => '/contul-meu/',
+		];
+		bricks_mcp_test_add_post( [ 'ID' => 50, 'post_type' => 'attachment' ], [ '_wp_attachment_image_alt' => '' ] );
+		bricks_mcp_test_add_post( [ 'ID' => 51, 'post_type' => 'attachment' ], [ '_wp_attachment_image_alt' => 'Partner logo' ] );
+		$this->fake_elements(
+			[
+				$this->element( 'icon01', 'icon', [ 'icon' => [ 'icon' => 'fas fa-user' ], 'link' => $account ] ),
+				$this->element( 'icon02', 'icon', [ 'link' => $account + [ 'ariaLabel' => 'My account' ] ] ),
+				$this->element( 'icon03', 'icon', [ 'link' => $account, '_attributes' => [ [ 'name' => 'aria-label', 'value' => 'Facebook' ] ] ] ),
+				$this->element( 'icon04', 'icon', [ 'icon' => [ 'icon' => 'fas fa-star' ] ] ),
+				$this->element( 'img001', 'image', [ 'image' => [ 'id' => 50 ], 'link' => 'url', 'url' => [ 'type' => 'external', 'url' => 'https://partner.example' ] ] ),
+				$this->element( 'img002', 'image', [ 'image' => [ 'id' => 51 ], 'link' => 'url', 'url' => [ 'type' => 'external', 'url' => 'https://partner.example' ] ] ),
+				$this->element( 'img003', 'image', [ 'image' => [ 'id' => 50 ], 'altText' => 'Partner', 'link' => 'lightbox' ] ),
+				$this->element( 'img004', 'image', [ 'image' => [ 'id' => 50 ] ] ),
+				$this->element( 'img005', 'image', [ 'image' => [ 'useDynamicData' => '{featured_image}' ], 'link' => 'media' ] ),
+				$this->element( 'btn001', 'button', [ 'text' => '<i></i> ', 'link' => $account ] ),
+				$this->element( 'btn002', 'button', [ 'text' => 'Contact', 'link' => $account ] ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( 'warnings', $report['status'] );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'img001', 'btn001' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'warning' ], array_unique( array_column( $report['issues'], 'severity' ) ) );
+		$this->assertStringContainsString( 'bricks/update-element for icon01 and set link.ariaLabel', $report['issues'][0]['fix'] );
+		$this->assertStringContainsString( 'attachment 50 alt text', $report['issues'][1]['fix'] );
+	}
+
+	/**
+	 * Buttons whose link.url is "#" were reported clean (#656).
+	 *
+	 * @return void
+	 */
+	public function test_button_and_text_link_to_a_placeholder_url_are_warnings(): void {
+		$link = static fn( array $link ): array => [
+			'text' => 'Book now',
+			'link' => $link,
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'btn001', 'button', $link( [ 'type' => 'external', 'url' => '#' ] ) ),
+				$this->element( 'txt001', 'text-link', $link( [ 'type' => 'external', 'url' => ' ' ] ) ),
+				$this->element( 'btn002', 'button', $link( [ 'url' => '#' ] ) ),
+				$this->element( 'btn003', 'button', $link( [ 'type' => 'external', 'url' => '#brxe-sec001' ] ) ),
+				$this->element( 'btn004', 'button', $link( [ 'type' => 'internal', 'postId' => 7 ] ) ),
+				$this->element( 'btn005', 'button', $link( [ 'type' => 'external', 'url' => 'https://example.com/book' ] ) ),
+				$this->element( 'btn006', 'button', $link( [ 'type' => 'external', 'url' => '#' ] ) + [ '_interactions' => [ [ 'trigger' => 'click', 'action' => 'show', 'target' => 'popup' ] ] ] ),
+				$this->element( 'btn007', 'button', [ 'text' => 'Open' ] ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( 'warnings', $report['status'] );
+		$this->assertSame( [ 'placeholder_link' => [ 'btn001', 'txt001', 'btn002' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'bricks/update-element for btn001 and set link.url', $report['issues'][0]['fix'] );
+	}
+
+	/**
+	 * A leftover domain in logoText is printed as the logo alt on every page (#656).
+	 *
+	 * @return void
+	 */
+	public function test_logo_text_that_is_another_domain_is_an_info_note(): void {
+		update_option( 'home', 'https://www.shop.example' );
+		$this->fake_elements(
+			[
+				$this->element( 'logo01', 'logo', [ 'logoText' => 'acss.brixies.co' ] ),
+				$this->element( 'logo02', 'logo', [ 'logoText' => 'https://shop.example/' ] ),
+				$this->element( 'logo03', 'logo', [ 'logoText' => 'Shop Example' ] ),
+				$this->element( 'logo04', 'logo', [ 'logoText' => '<b>x</b>.example' ] ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( 'clean', $report['status'] );
+		$this->assertSame( 1, $report['infoCount'] );
+		$this->assertSame( [ 'logo_text_mismatch' => [ 'logo01' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'acss.brixies.co', $report['issues'][0]['message'] );
+		$this->assertStringContainsString( 'bricks/update-element for logo01 and set logoText', $report['issues'][0]['fix'] );
+	}
+
+	/**
 	 * A Bricks noindex left next to an active SEO plugin is a page-level error that carries the stale values.
 	 *
 	 * @runInSeparateProcess
