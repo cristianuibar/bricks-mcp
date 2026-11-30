@@ -315,6 +315,10 @@ final class Media implements Module {
 			}
 		}
 
+		if ( null !== $existing_id && $pending && ! current_user_can( 'edit_post', $existing_id ) && ! current_user_can( 'read_post', $existing_id ) ) {
+			return $this->unsplash_import_incomplete_error();
+		}
+
 		if ( is_wp_error( $photo ) ) {
 			// A legacy attachment deduplicates: when Unsplash cannot credit it, it is returned as it is, unless an editor
 			// made it unreadable to this caller during the request, as the checks below refuse it after a successful one.

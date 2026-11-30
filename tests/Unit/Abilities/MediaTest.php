@@ -997,6 +997,93 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * An unfinished import that turns unreadable while Unsplash fails is refused for that, on the original and on a replacement found after it was trashed.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_unreadable_pending_attachment_is_incomplete_when_unsplash_fails(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$uploads                           = 0;
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( &$uploads ): array {
+					++$uploads;
+
+					return [ 'id' => 999 ];
+				},
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function (): array {
+			$GLOBALS['_bricks_mcp_test_posts'][42]->post_status = 'trash';
+			bricks_mcp_test_add_post(
+				[
+					'ID'          => 43,
+					'post_type'   => 'attachment',
+					'post_status' => 'inherit',
+				],
+				[
+					'_unsplash_photo_id'            => 'dup_99',
+					'_unsplash_attribution_pending' => '1',
+				]
+			);
+
+			return [
+				'response' => [ 'code' => 429 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => '{}',
+			];
+		};
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ): array {
+			if ( in_array( 42, $args['post__not_in'] ?? [], true ) ) {
+				$GLOBALS['_bricks_mcp_test_posts'][43]->post_status           = 'private';
+				$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][43]     = false;
+				$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][43]     = false;
+
+				return [ 43 ];
+			}
+
+			return [ 42 ];
+		};
+
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$replaced = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertInstanceOf( \WP_Error::class, $replaced );
+		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $replaced->get_error_code() );
+		$this->assertSame( [ 'status' => 403 ], $replaced->get_error_data() );
+		$this->assertSame( 0, $uploads );
+
+		unset( $GLOBALS['_bricks_mcp_test_posts'][43], $GLOBALS['_bricks_mcp_test_post_meta'][43] );
+		$GLOBALS['_bricks_mcp_test_posts'][42]->post_status = 'inherit';
+		$GLOBALS['_bricks_mcp_test_media_http_handler']     = static function (): array {
+			$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = false;
+			$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] = false;
+
+			return [
+				'response' => [ 'code' => 429 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => '{}',
+			];
+		};
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$original = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertInstanceOf( \WP_Error::class, $original );
+		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $original->get_error_code() );
+		$this->assertSame( [ 'status' => 403 ], $original->get_error_data() );
+		$this->assertSame( 0, $uploads );
+	}
+
+	/**
 	 * A target draft whose author changes while a retry waits on Unsplash, so the caller can no longer edit it, does not
 	 * get the attachment: here another editor completes the repair meanwhile and the retry receives {} (#427).
 	 *
