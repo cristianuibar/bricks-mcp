@@ -255,6 +255,60 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A loop saved before Bricks 2.5 has no query.objectType, so Bricks rejects every write to the page (#655).
+	 *
+	 * @return void
+	 */
+	public function test_query_without_object_type_is_an_error_with_an_update_element_fix(): void {
+		$this->fake_elements(
+			[
+				[
+					'id'       => 'loop01',
+					'name'     => 'block',
+					'parent'   => 0,
+					'children' => [],
+					'settings' => [
+						'query'   => [
+							'posts_per_page' => '-1',
+							'post_type'      => [ 'product' ],
+						],
+						'hasLoop' => true,
+					],
+				],
+				[
+					'id'       => 'loop02',
+					'name'     => 'block',
+					'parent'   => 0,
+					'children' => [],
+					'settings' => [
+						'query'   => [
+							'objectType' => 'post',
+							'post_type'  => [ 'product' ],
+						],
+						'hasLoop' => true,
+					],
+				],
+				[
+					'id'       => 'loop03',
+					'name'     => 'block',
+					'parent'   => 0,
+					'children' => [],
+					'settings' => [ 'query' => [ 'objectType' => '' ] ],
+				],
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( 'errors', $report['status'] );
+		$this->assertSame( 2, $report['errorCount'] );
+		$this->assertSame( [ 'invalid_query_shape' => [ 'loop01', 'loop03' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( 'error', $report['issues'][0]['severity'] );
+		$this->assertStringContainsString( 'bricks/update-element for loop01', $report['issues'][0]['fix'] );
+		$this->assertStringContainsString( 'query.objectType', $report['issues'][0]['fix'] );
+	}
+
+	/**
 	 * A Bricks noindex left next to an active SEO plugin is a page-level error that carries the stale values.
 	 *
 	 * @runInSeparateProcess
