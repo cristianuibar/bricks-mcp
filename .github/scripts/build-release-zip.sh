@@ -7,7 +7,10 @@ if [ $# -ne 1 ]; then
 fi
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ALLOWLIST="$(cd "$(dirname "$0")" && pwd)/release-allowlist.txt"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/release-paths.sh"
+release_load_allowlist "${SCRIPT_DIR}/release-allowlist.txt"
+
 mkdir -p "$1"
 OUT_DIR="$(cd "$1" && pwd)"
 STAGE_ROOT="$(mktemp -d)"
@@ -15,21 +18,14 @@ trap 'rm -rf "${STAGE_ROOT}"' EXIT
 STAGE="${STAGE_ROOT}/bricks-mcp"
 ZIP="${OUT_DIR}/bricks-mcp.zip"
 
-if [ ! -f "$ALLOWLIST" ]; then
-	echo "Missing release allowlist: ${ALLOWLIST}" >&2
-	exit 1
-fi
-
-mapfile -t ALLOW < <(grep -vE '^[[:space:]]*(#|$)' "$ALLOWLIST")
-if [ ${#ALLOW[@]} -eq 0 ]; then
-	echo "Release allowlist is empty" >&2
-	exit 1
-fi
-
 mkdir -p "$STAGE"
 (
 	cd "$ROOT"
-	git ls-files -z -- "${ALLOW[@]}" | tar --null -T - -cf -
+	git ls-files -z -- "${ALLOW[@]}" | while IFS= read -r -d '' path; do
+		if release_path_ok "$path"; then
+			printf '%s\0' "$path"
+		fi
+	done | tar --null -T - -cf -
 ) | tar -xf - -C "$STAGE"
 
 rm -f "$ZIP"
