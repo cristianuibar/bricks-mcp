@@ -583,6 +583,23 @@ final class CssGuardTest extends TestCase {
 		);
 	}
 
+	public function test_each_before_execute_listener_gets_the_ability_name_and_input(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$seen                                    = [];
+		add_action( 'wp_before_execute_ability', static function (): void {} );
+		add_action(
+			'wp_before_execute_ability',
+			static function ( string $name, array $input ) use ( &$seen ): void {
+				$seen[] = [ $name, $input ];
+			},
+			10,
+			2
+		);
+
+		self::assertSame( 'executed', $this->ability->execute( [ 'css' => '.x { color: red; }' ] ) );
+		self::assertSame( [ [ 'bricks/update-page-settings', [ 'css' => '.x { color: red; }' ] ] ], $seen );
+	}
+
 	public function test_allows_inline_images_in_css(): void {
 		foreach ( [ 'png', 'jpeg', 'jpg', 'gif', 'webp', 'avif', 'svg+xml' ] as $type ) {
 			self::assertSame( 'executed', $this->ability->execute( [ 'css' => ".x { background: url('data:image/$type;base64,AAAA'); }" ] ), $type );

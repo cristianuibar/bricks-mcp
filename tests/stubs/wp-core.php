@@ -417,14 +417,24 @@ if ( ! function_exists( 'do_action' ) ) {
 	/**
 	 * Record the action, and run its callbacks once a test sets `_bricks_mcp_test_run_filters`.
 	 *
+	 * Like WP_Hook::do_action(), every callback gets the original arguments: a callback's return value is discarded.
+	 *
 	 * @param string $hook_name Action name.
 	 * @param mixed  ...$args   Action arguments.
 	 * @return void
 	 */
 	function do_action( string $hook_name, mixed ...$args ): void {
 		$GLOBALS['_bricks_mcp_test_actions'][] = [ $hook_name, $args ];
-		if ( ! empty( $GLOBALS['_bricks_mcp_test_run_filters'] ) ) {
-			bricks_mcp_test_run_filter( $hook_name, ...( [] === $args ? [ null ] : $args ) );
+		if ( empty( $GLOBALS['_bricks_mcp_test_run_filters'] ) ) {
+			return;
+		}
+		$args      = [] === $args ? [ null ] : $args;
+		$callbacks = $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ] ?? [];
+		ksort( $callbacks );
+		foreach ( $callbacks as $registered ) {
+			foreach ( $registered as [ $callback, $accepted_args ] ) {
+				$callback( ...array_slice( $args, 0, $accepted_args ) );
+			}
 		}
 	}
 }
