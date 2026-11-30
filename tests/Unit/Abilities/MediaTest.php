@@ -1159,6 +1159,83 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * A retry reuses the original attachment when an editor restores it to inherit before the replacement query, which excludes it.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_reuses_original_restored_before_replacement_query(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$stored_url                        = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$uploads                                      = 0;
+		$GLOBALS['_bricks_mcp_test_post_cache']       = [];
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ) use ( $stored_url ): array {
+			if ( in_array( 42, $args['post__not_in'] ?? [], true ) ) {
+				$GLOBALS['_bricks_mcp_test_posts'][42]->post_status = 'inherit';
+
+				return [];
+			}
+
+			return [ 42 ];
+		};
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( &$uploads ): array {
+					++$uploads;
+
+					return [ 'id' => 999 ];
+				},
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( $stored_url ): array {
+			$GLOBALS['_bricks_mcp_test_posts'][42]->post_status        = 'trash';
+			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_credit'] = (string) wp_json_encode(
+				[
+					'name' => 'Pat Lee',
+					'url'  => $stored_url,
+				]
+			);
+			unset( $GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_attribution_pending'] );
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'urls' => [ 'regular' => 'https://images.unsplash.com/photo-99' ],
+						'user' => [
+							'name'  => 'Pat',
+							'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+						],
+					]
+				),
+			];
+		};
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertTrue( $result['duplicate'] );
+		$this->assertSame( 'Pat Lee', $result['photographer'] );
+		$this->assertSame( $stored_url, $result['photographerUrl'] );
+		$this->assertSame( 0, $uploads );
+		$this->assertSame( 0, $GLOBALS['_bricks_mcp_test_posts_last_changed'] );
+	}
+
+	/**
 	 * A target draft whose author changes while a retry waits on Unsplash, so the caller can no longer edit it, does not
 	 * get the attachment: here another editor completes the repair meanwhile and the retry receives {} (#427).
 	 *

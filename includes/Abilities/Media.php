@@ -265,7 +265,8 @@ final class Media implements Module {
 			if ( ! $existing_post || 'attachment' !== $existing_post->post_type || 'inherit' !== $existing_post->post_status ) {
 				// Its uploader deleted or trashed it during the request, so it is not returned. Another import may have
 				// uploaded the photo again meanwhile: that attachment is handled as if found before the request rather than
-				// duplicated, and without one this call imports anew.
+				// duplicated.
+				$original_id = $existing_id;
 				$skipped     = [ $existing_id ];
 				$existing_id = $this->find_existing_unsplash_attachment( $photo_id, $skipped );
 				while ( null !== $existing_id ) {
@@ -282,6 +283,15 @@ final class Media implements Module {
 					// again without it; without one this call imports anew.
 					$skipped[]   = $existing_id;
 					$existing_id = $this->find_existing_unsplash_attachment( $photo_id, $skipped );
+				}
+				if ( null === $existing_id ) {
+					wp_cache_delete( $original_id, 'posts' );
+					wp_cache_delete( $original_id, 'post_meta' );
+					$restored = get_post( $original_id );
+					if ( $restored && 'attachment' === $restored->post_type && in_array( $restored->post_status, [ 'inherit', 'private' ], true ) ) {
+						$existing_id   = $original_id;
+						$existing_post = $restored;
+					}
 				}
 				$pending  = false;
 				$replaced = null !== $existing_id;
