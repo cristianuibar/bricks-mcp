@@ -438,7 +438,7 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
-	 * A leftover domain in logoText is printed as the logo alt on every page (#656).
+	 * A leftover domain in logoText is printed as the logo alt on every page (#656), also with a query or fragment (#667).
 	 *
 	 * @return void
 	 */
@@ -450,15 +450,19 @@ final class QualityTest extends TestCase {
 				$this->element( 'logo02', 'logo', [ 'logoText' => 'https://shop.example/' ] ),
 				$this->element( 'logo03', 'logo', [ 'logoText' => 'Shop Example' ] ),
 				$this->element( 'logo04', 'logo', [ 'logoText' => '<b>x</b>.example' ] ),
+				$this->element( 'logo05', 'logo', [ 'logoText' => 'https://acss.brixies.co?ref=footer' ] ),
+				$this->element( 'logo06', 'logo', [ 'logoText' => 'acss.brixies.co#top' ] ),
+				$this->element( 'logo07', 'logo', [ 'logoText' => 'https://shop.example?ref=footer' ] ),
 			]
 		);
 
 		$report = $this->diagnose();
 
 		$this->assertSame( 'clean', $report['status'] );
-		$this->assertSame( 1, $report['infoCount'] );
-		$this->assertSame( [ 'logo_text_mismatch' => [ 'logo01' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( 3, $report['infoCount'] );
+		$this->assertSame( [ 'logo_text_mismatch' => [ 'logo01', 'logo05', 'logo06' ] ], $this->ids_by_type( $report ) );
 		$this->assertStringContainsString( 'acss.brixies.co', $report['issues'][0]['message'] );
+		$this->assertStringContainsString( 'logoText is the domain acss.brixies.co, not', $report['issues'][1]['message'] );
 		$this->assertStringContainsString( 'bricks/update-element for logo01 and set logoText', $report['issues'][0]['fix'] );
 	}
 

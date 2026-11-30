@@ -47,7 +47,7 @@ final class Quality implements Module {
 	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'aria-labelledby', 'title' ];
 
 	// Group 1 is the host, so a message prints only domain characters from the stored text.
-	private const DOMAIN_PATTERN = '/^(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?::\d{1,5})?(?:\/\S*)?\z/i';
+	private const DOMAIN_PATTERN = '/^(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?::\d{1,5})?(?:[\/?#]\S*)?\z/i';
 
 	private const REPLACED_KEYS = [
 		'_maxWidth'          => [ '_widthMax', 'max-width' ],
