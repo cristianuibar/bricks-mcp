@@ -1121,7 +1121,10 @@ final class Content implements Module {
 		}
 
 		if ( ! metadata_exists( 'post', $post_id, 'slim_seo' ) ) {
-			return true;
+			wp_cache_delete( $post_id, 'post_meta' );
+			if ( ! metadata_exists( 'post', $post_id, 'slim_seo' ) ) {
+				return true;
+			}
 		}
 
 		$deleted = $this->delete_post_meta_if_unchanged( $post_id, 'slim_seo', $stored );

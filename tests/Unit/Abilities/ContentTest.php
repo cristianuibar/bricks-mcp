@@ -2021,10 +2021,19 @@ final class ContentTest extends TestCase {
 	public function test_slim_seo_clear_succeeds_when_the_missing_row_defaults_to_an_empty_array(): void {
 		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$insert                                  = false;
 		add_filter(
 			'default_post_metadata',
-			static function ( mixed $value, int $object_id, string $meta_key, bool $single ): mixed {
-				return 'slim_seo' === $meta_key && $single ? [] : $value;
+			static function ( mixed $value, int $object_id, string $meta_key, bool $single ) use ( &$insert ): mixed {
+				if ( 'slim_seo' !== $meta_key || ! $single ) {
+					return $value;
+				}
+				if ( $insert ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['slim_seo'] = [ 'noindex' => 1 ];
+					$insert = false;
+				}
+
+				return [];
 			},
 			10,
 			4
@@ -2043,6 +2052,21 @@ final class ContentTest extends TestCase {
 		}
 
 		$this->assertFalse( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
+
+		update_post_meta( self::POST_ID, '_edit_lock', '1' );
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$insert                                      = true;
+		$raced                                       = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'noindex' => false ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $raced );
+		$this->assertSame( 'bricks_mcp_seo_changed', $raced->get_error_code() );
+		$this->assertSame( [ 'noindex' => 1 ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
 	}
 
 	/**
