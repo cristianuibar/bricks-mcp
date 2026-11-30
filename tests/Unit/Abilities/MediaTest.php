@@ -1520,6 +1520,74 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * An array-valued legacy URL does not stop an editor from naming a provisional credit, and a failed write is reported.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_completes_provisional_credit_beside_array_legacy_url(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$profile                           = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
+		$provisional                       = (string) wp_json_encode(
+			[
+				'name' => '',
+				'url'  => $profile,
+			],
+			JSON_UNESCAPED_SLASHES
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'         => 'dup_99',
+				'_wp_attached_file'          => '2024/05/photo-1506744038136-46273834b3fb.jpg',
+				'_unsplash_credit'           => $provisional,
+				'_unsplash_photographer_url' => [ 'https://unsplash.com/@pat' ],
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$requests                                     = 0;
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$requests ): array {
+			++$requests;
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => [
+							'name'  => 'Pat',
+							'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+						],
+					]
+				),
+			];
+		};
+		$import = static fn(): array|\WP_Error => wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+		$failed = $import();
+
+		$this->assertSame( 1, $requests );
+		$this->assertInstanceOf( \WP_Error::class, $failed );
+		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $failed->get_error_code() );
+		$this->assertSame( $provisional, get_post_meta( 42, '_unsplash_credit', true ) );
+
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+		$repaired = $import();
+
+		$this->assertSame( 2, $requests );
+		$this->assertIsArray( $repaired );
+		$this->assertSame( 42, $repaired['attachmentId'] );
+		$this->assertSame( 'Pat', $repaired['photographer'] );
+		$this->assertSame( $profile, $repaired['photographerUrl'] );
+		$this->assertSame( [ 'name' => 'Pat', 'url' => $profile ], json_decode( (string) get_post_meta( 42, '_unsplash_credit', true ), true ) );
+	}
+
+	/**
 	 * An unfinished import that turns unreadable while Unsplash fails is refused for that, on the original and on a replacement found after it was trashed.
 	 *
 	 * @return void
