@@ -693,7 +693,7 @@ PHP;
 	public static function read_pauses(): array {
 		return [
 			'read at once'       => [ 0 ],
-			'read after a pause' => [ 6 ],
+			'read after a pause' => [ 2 ],
 		];
 	}
 
