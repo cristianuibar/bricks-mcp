@@ -121,6 +121,7 @@ Fixes:
 * CSS guard: `update-seo` rejects style markup that remains after text sanitization in supported SEO fields, including when a text-sanitization filter was added after input validation.
 * CSS guard: a quoted link followed by the word "Style", or an unstyled link with a hyphenated attribute, is no longer treated as style markup.
 * SEO update: a field the active plugin cannot store, such as a Slim SEO Twitter title or a Bricks canonical URL, no longer blocks the fields it can store.
+* SEO update: URL fields are checked by the CSS guard again right before they are saved, so an SEO plugin that loads during the request cannot store an unchecked URL.
 * Slim SEO: when a clear empties the record, the record is deleted only if unchanged, or verified as already gone. A conflicting newer save is kept and reported, and a successful deletion invalidates cached post queries.
 * Rank Math: if a Twitter field fails to save or clear, the use-Facebook toggle keeps its current value. When inheritance stays on, the error names any saved overrides Rank Math will ignore.
 * SEO audit: a second SEO plugin, and Bricks meta tags that are still enabled, are described as output that may print. Confirm them in the published page head. The warning no longer advises a change that would drop a live nosnippet.
