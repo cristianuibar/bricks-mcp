@@ -250,7 +250,7 @@ final class Content implements Module {
 
 		return [
 			'label'               => __( 'Update SEO', 'bricks-mcp' ),
-			'description'         => __( 'Write SEO fields of a post or page to the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or to the Bricks page settings when none is active. Send only the fields to change; an empty string clears a text or URL field, and a URL WordPress does not accept (such as a data: or javascript: URL) fails the request without changing any field. Fields the source cannot store are listed in `unsupported` and ignored. Returns the fields before and after, and the same `warnings` as get-seo. Run get-seo first to see which fields the source supports.', 'bricks-mcp' ),
+			'description'         => __( 'Write SEO fields of a post or page to the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or to the Bricks page settings when none is active. Send only the fields to change; an empty or whitespace-only string clears a text or URL field, and a URL WordPress does not accept (such as a data: or javascript: URL) fails the request without changing any field. Fields the source cannot store are listed in `unsupported` and ignored. Returns the fields before and after, and the same `warnings` as get-seo. Run get-seo first to see which fields the source supports.', 'bricks-mcp' ),
 			'category'            => self::CATEGORY,
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -592,7 +592,7 @@ final class Content implements Module {
 					return new \WP_Error(
 						'bricks_mcp_invalid_seo_url',
 						/* translators: %s: SEO field name */
-						sprintf( __( '%s is not a URL WordPress accepts, so no SEO field was changed. Send an http or https URL, or an empty string to clear the field.', 'bricks-mcp' ), $field ),
+						sprintf( __( '%s is not a URL WordPress accepts, so no SEO field was changed. Send an http or https URL, or an empty or whitespace-only string to clear the field.', 'bricks-mcp' ), $field ),
 						[ 'status' => 400 ]
 					);
 				}

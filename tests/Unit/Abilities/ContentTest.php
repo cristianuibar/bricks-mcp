@@ -1834,4 +1834,35 @@ final class ContentTest extends TestCase {
 
 		$this->assertSame( 'bricks_mcp_forbidden_builder', $allowed->get_error_code() );
 	}
+	/**
+	 * A whitespace-only image URL clears the stored Slim SEO image and leaves the title.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_whitespace_only_slim_seo_image_clears_the_stored_image(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta(
+			self::POST_ID,
+			'slim_seo',
+			[
+				'title'          => 'Roofing',
+				'facebook_image' => 'https://example.com/fb.jpg',
+			]
+		);
+
+		$result = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'ogImage' => ' ' ],
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( [ 'title' => 'Roofing' ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
+	}
+
 }
