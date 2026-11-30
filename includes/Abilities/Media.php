@@ -1429,7 +1429,18 @@ final class Media implements Module {
 			return 'credited';
 		}
 
-		return '' !== (string) get_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY, true )
+		// Only this release saves the combined row, and a nameless one there is a provisional credit awaiting the name,
+		// so the attachment is unfinished even when the repair of an older import left no pending mark.
+		$combined    = get_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, true );
+		$decoded     = is_string( $combined ) ? json_decode( $combined, true ) : null;
+		$provisional = is_array( $decoded )
+			&& isset( $decoded['name'], $decoded['url'] )
+			&& '' === $decoded['name']
+			&& is_string( $decoded['url'] )
+			&& '' !== $decoded['url'];
+
+		return $provisional
+			|| '' !== (string) get_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY, true )
 			|| str_starts_with( wp_basename( (string) get_post_meta( $attachment_id, '_wp_attached_file', true ) ), 'unsplash-' )
 			? 'pending'
 			: 'legacy';
