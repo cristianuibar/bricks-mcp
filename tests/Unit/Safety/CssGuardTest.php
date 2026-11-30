@@ -641,6 +641,39 @@ final class CssGuardTest extends TestCase {
 		self::assertSame( '', get_post_meta( 42, '_bricks_page_settings', true ) );
 	}
 
+	public function test_update_seo_allows_a_plain_title_when_a_sanitize_filter_styles_on_its_third_call(): void {
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		wp_register_ability(
+			'bricks/set-page-settings',
+			[
+				'execute_callback' => static function ( array $input ): array {
+					update_post_meta( $input['postId'], '_bricks_page_settings', $input['settings'] );
+					return [ 'postId' => $input['postId'], 'settings' => $input['settings'] ];
+				},
+			]
+		);
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		$calls   = 0;
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'sanitize_text_field',
+			static function ( string $text ) use ( &$calls ): string {
+				++$calls;
+
+				return 3 === $calls
+					? '<span style="behavior: url(example.htc)">' . $text . '</span>'
+					: $text;
+			}
+		);
+
+		$result = $ability->execute( [ 'postId' => 42, 'seo' => [ 'title' => 'Plain title' ] ] );
+
+		self::assertSame( 2, $calls );
+		self::assertIsArray( $result );
+		self::assertSame( [ 'documentTitle' => 'Plain title' ], get_post_meta( 42, '_bricks_page_settings', true ) );
+	}
+
 	public function test_each_before_execute_listener_gets_the_ability_name_and_input(): void {
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		$seen                                    = [];

@@ -549,17 +549,21 @@ final class Content implements Module {
 		$before   = $this->read_seo_fields( $post_id, $source );
 
 		if ( array() !== $writable ) {
-			$guarded = ( new CssGuard() )->check(
-				true,
-				[
-					'postId' => $post_id,
-					'seo'    => array_intersect_key( $seo, $writable ),
-				],
-				'bricks-mcp/update-seo'
-			);
+			$url_fields = array_intersect_key( $seo, $writable, array_flip( self::SEO_URL_FIELDS ) );
 
-			if ( is_wp_error( $guarded ) ) {
-				return $guarded;
+			if ( array() !== $url_fields ) {
+				$guarded = ( new CssGuard() )->check(
+					true,
+					[
+						'postId' => $post_id,
+						'seo'    => $url_fields,
+					],
+					'bricks-mcp/update-seo'
+				);
+
+				if ( is_wp_error( $guarded ) ) {
+					return $guarded;
+				}
 			}
 
 			$written = $this->write_seo_fields( $post_id, $source, $writable );
