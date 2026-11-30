@@ -2,7 +2,7 @@
 
 Extra abilities for the AI layer built into [Bricks Builder](https://bricksbuilder.io/) 2.5+, served through the official [MCP Adapter](https://wordpress.org/plugins/mcp-adapter/) plugin.
 
-Bricks ships about 185 built-in `bricks/*` abilities for pages, elements, global classes, templates, media and settings. This plugin adds 16 `bricks-mcp/*` abilities for what Bricks does not cover: SEO, post status, featured images, editor mode, element moves, template resolution, global class categories, Unsplash, Adobe Fonts, font settings and page diagnostics.
+Bricks ships about 185 built-in `bricks/*` abilities for pages, elements, global classes, templates, media and settings. This plugin adds 18 `bricks-mcp/*` abilities for what Bricks does not cover: SEO, post status, featured images, editor mode, element moves, template resolution, global class categories, Unsplash, Adobe Fonts, font settings, page diagnostics and page-building prompts.
 
 The plugin has no MCP server of its own. The MCP Adapter exposes every public ability, ours and Bricks', on one endpoint, so you connect your AI client once:
 
@@ -75,7 +75,9 @@ Every ability is registered with the WordPress Abilities API and marked public, 
 | `bricks-mcp/list-adobe-fonts` | Lists cached Adobe Fonts families and the Bricks font-loading settings. | Read |
 | `bricks-mcp/update-font-settings` | Updates `disableGoogleFonts`, `webfontLoading`, `customFontsPreload` and `googleFontsFilesystem`. | Write |
 | `bricks-mcp/diagnose-page` | Lints the stored element data of a page, header or footer and names the Bricks ability that fixes each problem. Also reports the Bricks SEO and Open Graph tags `get-seo` warns about. | Read |
-| `bricks-mcp/audit-page` | MCP prompt that guides a pre-publish audit. Findings only. | Read (prompt) |
+| `bricks-mcp/audit-page` | MCP prompt that guides a pre-publish audit. Arguments `postId`, optional `focus`. Findings only. | Read (prompt) |
+| `bricks-mcp/build-section` | MCP prompt that adds a section to a page: loads `bricks/get-design-context` first, then builds Bricks elements (no raw HTML) with the site's global classes and CSS variables. The mobile and tablet overrides are included only when `bricks/list-breakpoints` is available, and the `diagnose-page` step only when `bricks-mcp/diagnose-page` is. Arguments `page_id`, `description` (what the section contains), optional `position` (insertion hint). | Read (prompt) |
+| `bricks-mcp/restyle-page` | MCP prompt that restyles a page: reads its elements and the design context, maps the change onto existing classes, variables and Bricks settings, and reports a before/after summary. The per-breakpoint step is included only when `bricks/list-breakpoints` is available, and the `diagnose-page` step only when `bricks-mcp/diagnose-page` is. Arguments `page_id`, `style_changes` (plain language). | Read (prompt) |
 | `bricks-mcp/get-guide` | Markdown guide to these abilities, also an MCP resource at `bricks-mcp://guide`. | Read (resource) |
 
 Writes to element data and page settings go through Bricks abilities, so Bricks keeps its validation, revisions and undo history.

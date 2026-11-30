@@ -37,6 +37,16 @@ require_once "{$_tests_dir}/includes/functions.php";
  */
 function _manually_load_plugin(): void {
 	require dirname( __DIR__ ) . '/bricks-mcp.php';
+
+	// wp-env installs the MCP Adapter; load it so tests reach the real MCP endpoint.
+	if ( file_exists( WP_PLUGIN_DIR . '/mcp-adapter/mcp-adapter.php' ) ) {
+		require WP_PLUGIN_DIR . '/mcp-adapter/mcp-adapter.php';
+	}
+
+	// Bricks is proprietary and absent here, so bricks_mcp_init() stops before it registers the abilities.
+	if ( ! class_exists( '\Bricks\Abilities\Manager' ) ) {
+		( new BricksMCP\Abilities\Registrar() )->init();
+	}
 }
 tests_add_filter( 'muplugins_loaded', '_manually_load_plugin' );
 

@@ -54,3 +54,27 @@ jobs:
 
       - name: Run unit tests
         run: php vendor/bin/phpunit -c phpunit-unit.xml
+
+  integration-tests:
+    name: Integration Tests (wp-env)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Install wp-env
+        run: npm ci --no-audit --no-fund
+
+      - name: Start wp-env (WordPress 7.1 and the MCP Adapter)
+        run: npx wp-env start
+
+      - name: Run integration tests
+        run: npx wp-env run tests-cli bash -c 'cd /var/www/html/wp-content/plugins/bricks-mcp && BRICKS_MCP_REQUIRE_MCP_ADAPTER=1 php vendor/bin/phpunit'

@@ -4,7 +4,7 @@ Bricks MCP Extensions adds abilities named `bricks-mcp/*` next to the Bricks abi
 
 For layout, styling, dynamic data, query loops and components, read the Bricks guide first: `bricks/start-here`, then `bricks/get-builder-guide` with a topic. This guide (`bricks-mcp/get-guide`, resource `bricks-mcp://guide`) only covers the add-on and the gotchas that guide leaves out.
 
-The guide resource and the audit prompt do not appear in `mcp-adapter-discover-abilities`. Clients that support MCP resources and prompts open `bricks-mcp://guide` and the prompt `bricks-mcp-audit-page` (the ability name with the slash turned into a hyphen). Any other client calls `mcp-adapter-get-ability-info` or `mcp-adapter-execute-ability` with the ability name `bricks-mcp/get-guide` or `bricks-mcp/audit-page`.
+The guide resource and the prompts do not appear in `mcp-adapter-discover-abilities`. Clients that support MCP resources and prompts open `bricks-mcp://guide` and the prompts `bricks-mcp-audit-page`, `bricks-mcp-build-section` and `bricks-mcp-restyle-page` (the ability name with the slash turned into a hyphen). Any other client calls `mcp-adapter-get-ability-info` or `mcp-adapter-execute-ability` with the ability name, such as `bricks-mcp/get-guide` or `bricks-mcp/audit-page`.
 
 ## Which ability for which task
 
@@ -13,6 +13,8 @@ The guide resource and the audit prompt do not appear in `mcp-adapter-discover-a
 | Read or write page, post or element content | `bricks/get-page-elements`, `bricks/update-element`, `bricks/set-page-elements` |
 | Lint a page before or after editing | `bricks-mcp/diagnose-page` |
 | Run a pre-publish review | the `bricks-mcp/audit-page` prompt (`bricks-mcp-audit-page` on the MCP server) |
+| Add a section with the site's classes and variables | the `bricks-mcp/build-section` prompt (`bricks-mcp-build-section`) |
+| Restyle an existing page | the `bricks-mcp/restyle-page` prompt (`bricks-mcp-restyle-page`) |
 | Meta title, description, Open Graph | `bricks-mcp/get-seo`, `bricks-mcp/update-seo` |
 | Publish, schedule or unpublish | `bricks-mcp/set-post-status` |
 | Featured image | `bricks-mcp/set-featured-image` |
@@ -84,7 +86,15 @@ Input: `postId`, `mode` (`bricks` or `wordpress`). Bricks renders a post only wh
 
 ### bricks-mcp/move-element
 
-Input: `postId`, `elementId`, `parentId` (`0` for the root), optional zero-based `position` (omit to append). Moves an element with its whole subtree, which `bricks/update-element` cannot do. It goes through the Bricks save pipeline, so use `bricks/restore-revision` to undo. Get ids from `bricks/get-page-elements`. Check the result with `bricks-mcp/diagnose-page`.
+Input: `postId`, `elementId`, `parentId` (`0` for the root), optional zero-based `position` (omit to append). Moves an element with its whole subtree, which `bricks/update-element` cannot do. It goes through the Bricks save pipeline, so use `bricks/restore-revision` to undo. Get ids from `bricks/get-page-elements`. When `bricks-mcp/diagnose-page` is enabled, check the result with it.
+
+### bricks-mcp/build-section (prompt)
+
+Arguments: `page_id`, `description` (what the section should contain), optional `position` (an insertion hint such as "after the hero"; defaults to the end of the page). Returns instructions that start with `bricks/get-design-context`, find the insertion point with `bricks/get-page-elements`, and confirm that position can be honored before any element is created. It then builds a section, container and content elements with `bricks/add-element` using existing global classes and variables (no raw HTML). Breakpoint overrides from `bricks/list-breakpoints` and a check with `bricks-mcp/diagnose-page` are included only when that ability is available. A move with `bricks-mcp/move-element` is included only when that ability and `bricks/set-page-elements` are available. If `bricks/get-design-context`, `bricks/get-page-elements` or `bricks/add-element` is not available, the prompt names the missing prerequisite and says to write nothing. The prompt itself changes nothing.
+
+### bricks-mcp/restyle-page (prompt)
+
+Arguments: `page_id`, `style_changes` (the change in plain language). Returns instructions that read the page with `bricks/get-page-elements`, load `bricks/get-design-context` and use breakpoint data from that context when it is there, map the change onto existing classes, variables and Bricks settings, and apply it with `bricks/batch-update-elements` or `bricks/update-element`. A per-breakpoint edit calls `bricks/list-breakpoints` only when that ability is available; a desktop change still proceeds without it. A global-class edit with `bricks/update-global-class` is included only when that ability is available, and only for a site-wide change. `bricks-mcp/diagnose-page` is included only when that ability is available. The prompt then asks for a before/after summary per element. If a required ability is not available, the prompt names it and says to write nothing. The prompt itself changes nothing.
 
 ### bricks-mcp/resolve-templates
 
@@ -124,4 +134,4 @@ Create takes `name`; delete takes `categoryId` and moves its classes to Uncatego
 - Custom scripts (`customScriptsHeader`, `customScriptsBodyHeader`, `customScriptsBodyFooter`) need the `<script>` tags in the value and the `unfiltered_html` capability to write.
 - Prefer native settings (`_padding`, `_typography`, `_background`) over `_cssCustom`; use global classes and theme styles for anything repeated across pages.
 - Deprecated `_animation`, `_animationDuration` and `_animationDelay` keys must not be used; animations live in `_interactions`.
-- After a structural change run `bricks-mcp/diagnose-page`, then read the page back with `bricks/get-page-elements` and `responseFormat: "summary"`.
+- After a structural change, when `bricks-mcp/diagnose-page` is enabled, run it, then read the page back with `bricks/get-page-elements` and `responseFormat: "summary"`.

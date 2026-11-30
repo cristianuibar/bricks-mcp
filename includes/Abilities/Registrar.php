@@ -23,7 +23,7 @@ final class Registrar {
 
 	public const CATEGORIES = [
 		'bricks-mcp-content'   => 'SEO, post status, featured images and editor mode.',
-		'bricks-mcp-builder'   => 'Element moves, template resolution and global class categories.',
+		'bricks-mcp-builder'   => 'Element moves, template resolution, global class categories and page-building prompts.',
 		'bricks-mcp-media'     => 'Unsplash photos and font settings.',
 		'bricks-mcp-qa'        => 'Page diagnostics and audits.',
 		'bricks-mcp-reference' => 'Guide for the Bricks MCP Extensions abilities.',
@@ -34,6 +34,7 @@ final class Registrar {
 		Builder::class,
 		Media::class,
 		Quality::class,
+		Workflows::class,
 		Guide::class,
 	];
 
