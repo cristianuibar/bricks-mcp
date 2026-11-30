@@ -65,6 +65,10 @@ final class WorkflowsTest extends TestCase {
 	protected function setUp(): void {
 		bricks_mcp_test_reset();
 		\Bricks\Capabilities::$can_use_builder = true;
+
+		if ( class_exists( '\Bricks\Abilities\Manager', false ) ) {
+			\Bricks\Abilities\Manager::$disabled = [];
+		}
 		bricks_mcp_test_add_post(
 			[
 				'ID'         => 7,
@@ -151,11 +155,12 @@ final class WorkflowsTest extends TestCase {
 		foreach ( $expected as $name => [ $properties, $required ] ) {
 			$ability = wp_get_ability( $name );
 			$this->assertNotNull( $ability, $name );
-			$meta = $ability->get_meta();
-			$this->assertTrue( $meta['public'], $name );
-			// The MCP Adapter exposes an ability when meta.mcp.public, or else meta.public, is true.
-			$this->assertTrue( (bool) ( $meta['mcp']['public'] ?? $meta['public'] ), $name . ' is hidden from the MCP Adapter.' );
-			$this->assertSame( 'prompt', $meta['mcp']['type'], $name );
+			$meta     = $ability->get_meta();
+			$mcp_meta = $meta['mcp'] ?? null;
+			$this->assertIsArray( $mcp_meta, $name );
+			$exposed = isset( $mcp_meta['public'] ) ? (bool) $mcp_meta['public'] : true === ( $meta['public'] ?? false );
+			$this->assertTrue( $exposed, $name . ' is hidden from the MCP Adapter.' );
+			$this->assertSame( 'prompt', $mcp_meta['type'], $name );
 
 			$schema = $ability->get_args()['input_schema'];
 			$this->assertSame( $properties, array_keys( $schema['properties'] ), $name );
@@ -313,7 +318,7 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	public function test_whitespace_only_requests_are_rejected_before_a_prompt_is_built(): void {
-		$blanks = [ '   ', " \n\t ", "\u{00A0}", "\u{2000}\u{200B}", "\u{3000}", "\u{00A0}\u{2003} \u{3000}" ];
+		$blanks = [ '   ', " \n\t ", "\u{00A0}", "\u{2000}\u{200B}", "\u{3000}", "\u{00A0}\u{2003} \u{3000}", "\u{202F}" ];
 
 		foreach ( $blanks as $blank ) {
 			$cases = [
@@ -341,6 +346,169 @@ final class WorkflowsTest extends TestCase {
 		);
 
 		$this->assertStringContainsString( 'Position: at the end of the page.', $text );
+
+		$kept = "表示\u{3000}見本";
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => $kept,
+				]
+			)
+		);
+
+		$this->assertStringContainsString( 'Section content: ' . $kept, $text );
+	}
+
+	public function test_build_section_refuses_a_registered_public_bricks_ability_bricks_has_disabled(): void {
+		require_once dirname( __DIR__, 2 ) . '/stubs/lazy/bricks-abilities-manager.php';
+		\Bricks\Abilities\Manager::$disabled['bricks/add-element'] = true;
+
+		$ability = wp_get_ability( 'bricks/add-element' );
+		$this->assertNotNull( $ability );
+		$this->assertTrue( true === ( $ability->get_meta()['public'] ?? false ) );
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => 'A hero',
+				]
+			)
+		);
+
+		$this->assertStringContainsString( 'Do not write anything.', $text );
+		$this->assertStringContainsString( 'bricks/add-element', $text );
+		$this->assertStringNotContainsString( 'Add a section element', $text );
+	}
+
+	/**
+	 * Bricks abilities the MCP Adapter 0.7.2 default server does not expose.
+	 *
+	 * @return array<string, array{array<string, mixed>}>
+	 */
+	public static function hidden_from_mcp(): array {
+		return [
+			'public flag is not strictly true' => [
+				[ 'public' => 1 ],
+			],
+			'malformed mcp meta fails closed'  => [
+				[
+					'public' => true,
+					'mcp'    => 'prompt',
+				],
+			],
+			'mcp public opts out'              => [
+				[
+					'public' => true,
+					'mcp'    => [ 'public' => false ],
+				],
+			],
+		];
+	}
+
+	/**
+	 * @param array<string, mixed> $meta Ability meta.
+	 */
+	#[DataProvider( 'hidden_from_mcp' )]
+	public function test_build_section_refuses_a_bricks_ability_the_adapter_does_not_expose( array $meta ): void {
+		wp_register_ability(
+			'bricks/add-element',
+			[
+				'label'               => 'bricks/add-element',
+				'execute_callback'    => static fn() => null,
+				'permission_callback' => static fn() => true,
+				'meta'                => $meta,
+			]
+		);
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => 'A hero',
+				]
+			)
+		);
+
+		$this->assertStringContainsString( 'Do not write anything.', $text );
+		$this->assertStringContainsString( 'bricks/add-element', $text );
+		$this->assertStringNotContainsString( 'Add a section element', $text );
+	}
+
+	public function test_build_section_keeps_an_ability_exposed_only_through_mcp_public(): void {
+		wp_register_ability(
+			'bricks/add-element',
+			[
+				'label'               => 'bricks/add-element',
+				'execute_callback'    => static fn() => null,
+				'permission_callback' => static fn() => true,
+				'meta'                => [
+					'public' => false,
+					'mcp'    => [
+						'public' => true,
+						'type'   => 'tool',
+					],
+				],
+			]
+		);
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => 'A hero',
+				]
+			)
+		);
+
+		$this->assertStringNotContainsString( 'Do not write anything.', $text );
+		$this->assertStringContainsString( 'bricks/add-element', $text );
+	}
+
+	public function test_build_section_omits_move_element_when_set_page_elements_is_missing(): void {
+		unset( $GLOBALS['_bricks_mcp_test_abilities']['bricks/set-page-elements'] );
+
+		$this->assertTrue( wp_has_ability( 'bricks-mcp/move-element' ) );
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => 'A hero',
+					'position'    => 'after the hero',
+				]
+			)
+		);
+
+		$this->assertStringNotContainsString( 'bricks-mcp/move-element', $text );
+		$this->assertStringContainsString( 'If you cannot, stop and create nothing.', $text );
+		$this->assertStringContainsString( 'bricks/add-element', $text );
+	}
+
+	public function test_restyle_applies_a_desktop_change_when_list_breakpoints_is_missing(): void {
+		unset( $GLOBALS['_bricks_mcp_test_abilities']['bricks/list-breakpoints'] );
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/restyle-page',
+				[
+					'page_id'       => '7',
+					'style_changes' => 'Darker headings',
+				]
+			)
+		);
+
+		$this->assertStringNotContainsString( 'Do not write anything.', $text );
+		$this->assertStringNotContainsString( 'bricks/list-breakpoints', $text );
+		$this->assertStringContainsString( 'bricks/get-design-context', $text );
+		$this->assertStringContainsString( 'breakpoint data from that context', $text );
+		$this->assertStringContainsString( 'Apply the changes with bricks/batch-update-elements', $text );
 	}
 
 	public function test_build_section_omits_move_element_when_that_ability_is_disabled(): void {

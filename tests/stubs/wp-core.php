@@ -516,6 +516,12 @@ if ( ! function_exists( 'wp_get_ability' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_has_ability' ) ) {
+	function wp_has_ability( string $name ): bool {
+		return isset( $GLOBALS['_bricks_mcp_test_abilities'][ $name ] );
+	}
+}
+
 if ( ! function_exists( 'rest_validate_value_from_schema' ) ) {
 	/**
 	 * Subset of core's schema validation that WP_Ability::execute() runs before the callbacks: object

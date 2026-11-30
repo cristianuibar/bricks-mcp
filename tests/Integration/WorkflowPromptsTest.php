@@ -134,7 +134,7 @@ final class WorkflowPromptsTest extends TestCase {
 		];
 
 		foreach ( $names as $name ) {
-			if ( null !== wp_get_ability( $name ) ) {
+			if ( wp_has_ability( $name ) ) {
 				continue;
 			}
 

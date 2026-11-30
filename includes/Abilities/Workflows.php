@@ -245,9 +245,10 @@ final class Workflows implements Module {
 		$plan = $this->available_steps(
 			[
 				$this->step( sprintf( 'Call bricks/get-page-elements with postId %d and responseFormat "summary", then request detailed settings for the elements the change affects. Keep their current settings as the "before" state.', $post_id ), [ 'bricks/get-page-elements' ], true ),
-				$this->step( 'Call bricks/get-design-context and bricks/list-breakpoints for the global classes, palette colors, CSS variables and breakpoint keys of this site.', [ 'bricks/get-design-context', 'bricks/list-breakpoints' ], true ),
+				$this->step( 'Call bricks/get-design-context for the global classes, palette colors and CSS variables of this site. Use breakpoint data from that context when it includes it.', [ 'bricks/get-design-context' ], true ),
+				$this->step( 'When the change needs a per-breakpoint edit, call bricks/list-breakpoints for the breakpoint keys. Put tablet and mobile values on those keys (for example _typography:mobile_portrait) and leave desktop values alone unless the change targets them.', [ 'bricks/list-breakpoints' ], false ),
 				$this->step( $classes, [], false ),
-				$this->step( 'Map the rest onto native Bricks settings (_padding, _margin, _typography, _background, _border). On a section, container, block or div set the gap with _gridGap (flex and grid alike), plus _columnGap and _rowGap; other elements use _gap only for flex. Colors are palette colors or {"raw": "var(--name)"}. Sizes, including each padding side, are CSS length strings such as "var(--space-m)". Put tablet and mobile values on breakpoint keys (for example _typography:mobile_portrait) and leave desktop values alone unless the change targets them. Use _cssCustom only when no setting exists.', [], false ),
+				$this->step( 'Map the rest onto native Bricks settings (_padding, _margin, _typography, _background, _border). On a section, container, block or div set the gap with _gridGap (flex and grid alike), plus _columnGap and _rowGap; other elements use _gap only for flex. Colors are palette colors or {"raw": "var(--name)"}. Sizes, including each padding side, are CSS length strings such as "var(--space-m)". Use _cssCustom only when no setting exists.', [], false ),
 				$apply,
 				$this->step( sprintf( 'Run bricks-mcp/diagnose-page with postId %d and fix every error and warning the change introduced.', $post_id ), [ 'bricks-mcp/diagnose-page' ], false ),
 			]
@@ -288,19 +289,59 @@ final class Workflows implements Module {
 			return false;
 		}
 
+		if (
+			str_starts_with( $name, 'bricks/' )
+			&& class_exists( '\Bricks\Abilities\Manager' )
+			&& method_exists( '\Bricks\Abilities\Manager', 'is_ability_disabled' )
+			&& \Bricks\Abilities\Manager::is_ability_disabled( $name )
+		) {
+			return false;
+		}
+
 		if ( ! function_exists( 'wp_get_ability' ) ) {
+			return false;
+		}
+
+		if ( function_exists( 'wp_has_ability' ) && ! wp_has_ability( $name ) ) {
 			return false;
 		}
 
 		$ability = wp_get_ability( $name );
 
-		if ( null === $ability ) {
+		if ( null === $ability || ! $this->exposed_over_mcp( $ability ) ) {
 			return false;
 		}
 
-		$meta = $ability->get_meta();
+		if ( 'bricks-mcp/move-element' === $name ) {
+			return $this->ability_available( 'bricks/set-page-elements' );
+		}
 
-		return (bool) ( $meta['mcp']['public'] ?? $meta['public'] ?? false );
+		return true;
+	}
+
+	/**
+	 * Whether the MCP Adapter default server exposes this ability.
+	 *
+	 * @param \WP_Ability $ability Registered ability.
+	 * @return bool
+	 */
+	private function exposed_over_mcp( \WP_Ability $ability ): bool {
+		if ( class_exists( '\WP\MCP\Abilities\McpAbilityExposure' ) && method_exists( '\WP\MCP\Abilities\McpAbilityExposure', 'is_public' ) ) {
+			return \WP\MCP\Abilities\McpAbilityExposure::is_public( $ability );
+		}
+
+		$meta     = $ability->get_meta();
+		$mcp_meta = $meta['mcp'] ?? [];
+
+		if ( ! is_array( $mcp_meta ) ) {
+			return false;
+		}
+
+		if ( isset( $mcp_meta['public'] ) ) {
+			return (bool) $mcp_meta['public'];
+		}
+
+		return true === ( $meta['public'] ?? false );
 	}
 
 	/**
@@ -384,15 +425,17 @@ final class Workflows implements Module {
 	}
 
 	/**
-	 * Trim ASCII whitespace and the Unicode spaces a blank check must reject.
+	 * Reject whitespace-only text and trim the rest without rewriting it.
 	 *
 	 * @param string $value Raw text.
 	 * @return string
 	 */
 	private function trimmed( string $value ): string {
-		$normalized = preg_replace( '/[\x{00A0}\x{2000}-\x{200B}\x{3000}]+/u', ' ', $value );
+		if ( 1 === preg_match( '/^[\p{Z}\s\x{200B}-\x{200D}\x{2060}\x{FEFF}]*$/u', $value ) ) {
+			return '';
+		}
 
-		return trim( is_string( $normalized ) ? $normalized : $value );
+		return trim( $value );
 	}
 
 	/**
