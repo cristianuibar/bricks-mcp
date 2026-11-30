@@ -29,9 +29,23 @@ files = sys.argv[4:]
 
 changed: dict[str, set[int]] = {f: set() for f in files}
 
+renamed_from: dict[str, str] = {}
+status = subprocess.check_output(
+    ["git", "diff", "-M", "--name-status", base, head],
+    text=True,
+)
+for line in status.splitlines():
+    parts = line.split("\t")
+    if len(parts) == 3 and parts[0].startswith("R"):
+        renamed_from[parts[2]] = parts[1]
+
 for path in files:
+    spec = [path]
+    old = renamed_from.get(path)
+    if old:
+        spec = [old, path]
     diff = subprocess.check_output(
-        ["git", "diff", "-U0", base, head, "--", path],
+        ["git", "diff", "-U0", "-M", base, head, "--", *spec],
         text=True,
         stderr=subprocess.DEVNULL,
     )
