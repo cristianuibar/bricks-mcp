@@ -636,6 +636,269 @@ final class UpdateCheckerTest extends TestCase {
 		);
 	}
 
+	public function test_deactivation_drops_the_update_list_when_concurrent_writes_keep_this_plugin_offer(): void {
+		$basename    = 'bricks-mcp/bricks-mcp.php';
+		$previous    = $GLOBALS['wpdb'];
+		$using_cache = wp_using_ext_object_cache();
+		wp_using_ext_object_cache( false );
+		set_site_transient(
+			'update_plugins',
+			(object) [
+				'response'  => [
+					$basename         => (object) [
+						'new_version' => '99.0.0',
+						'package'     => 'https://github.com/cristianuibar/bricks-mcp/releases/download/v99.0.0/bricks-mcp.zip',
+					],
+					'other/other.php' => (object) [
+						'new_version' => '1.0.0',
+						'package'     => 'https://downloads.wordpress.org/plugin/other.1.0.0.zip',
+					],
+				],
+				'no_update' => [
+					$basename         => (object) [ 'new_version' => '2.0.0' ],
+					'third/third.php' => (object) [ 'new_version' => '3.0.0' ],
+				],
+			]
+		);
+		$races = new class() extends \wpdb {
+			public int $attempts = 0;
+
+			public bool $offer_remained = false;
+
+			public function query( string $query ): int|false {
+				if ( $this->attempts < 3 && str_contains( $query, 'UPDATE' ) && str_contains( $query, '_site_transient_update_plugins' ) ) {
+					++$this->attempts;
+					$stored = $GLOBALS['_bricks_mcp_test_options']['_site_transient_update_plugins'];
+					$stored->response['other/other.php']->new_version = '1.0.' . $this->attempts;
+					$this->offer_remained = isset( $stored->response['bricks-mcp/bricks-mcp.php'] );
+
+					return 0;
+				}
+
+				return parent::query( $query );
+			}
+		};
+		$GLOBALS['wpdb'] = $races;
+
+		try {
+			UpdateChecker::forget_update_offer();
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+			wp_using_ext_object_cache( $using_cache );
+		}
+
+		$this->assertSame( 3, $races->attempts );
+		$this->assertTrue( $races->offer_remained );
+		$this->assertFalse( get_option( '_site_transient_update_plugins', false ) );
+	}
+
+	public function test_deactivation_keeps_other_offers_when_only_a_no_update_entry_remains(): void {
+		$basename    = 'bricks-mcp/bricks-mcp.php';
+		$previous    = $GLOBALS['wpdb'];
+		$using_cache = wp_using_ext_object_cache();
+		wp_using_ext_object_cache( false );
+		set_site_transient(
+			'update_plugins',
+			(object) [
+				'response'  => [
+					$basename         => (object) [
+						'new_version' => '99.0.0',
+						'package'     => 'https://github.com/cristianuibar/bricks-mcp/releases/download/v99.0.0/bricks-mcp.zip',
+					],
+					'other/other.php' => (object) [
+						'new_version' => '1.0.0',
+						'package'     => 'https://downloads.wordpress.org/plugin/other.1.0.0.zip',
+					],
+				],
+				'no_update' => [
+					$basename         => (object) [ 'new_version' => '2.0.0' ],
+					'third/third.php' => (object) [ 'new_version' => '3.0.0' ],
+				],
+			]
+		);
+		$races = new class() extends \wpdb {
+			public int $attempts = 0;
+
+			public function query( string $query ): int|false {
+				if ( $this->attempts < 3 && str_contains( $query, 'UPDATE' ) && str_contains( $query, '_site_transient_update_plugins' ) ) {
+					++$this->attempts;
+					$stored = $GLOBALS['_bricks_mcp_test_options']['_site_transient_update_plugins'];
+					if ( 3 === $this->attempts ) {
+						unset( $stored->response['bricks-mcp/bricks-mcp.php'] );
+					} else {
+						$stored->response['other/other.php']->new_version = '1.0.' . $this->attempts;
+					}
+
+					return 0;
+				}
+
+				return parent::query( $query );
+			}
+		};
+		$GLOBALS['wpdb'] = $races;
+
+		try {
+			UpdateChecker::forget_update_offer();
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+			wp_using_ext_object_cache( $using_cache );
+		}
+
+		$stored = get_option( '_site_transient_update_plugins', false );
+
+		$this->assertSame( 3, $races->attempts );
+		$this->assertIsObject( $stored );
+		$this->assertSame( [ 'other/other.php' ], array_keys( (array) $stored->response ) );
+		$this->assertSame( '1.0.2', $stored->response['other/other.php']->new_version );
+		$this->assertSame(
+			[
+				'bricks-mcp/bricks-mcp.php' => '2.0.0',
+				'third/third.php'           => '3.0.0',
+			],
+			array_map( static fn( object $offer ): string => $offer->new_version, (array) $stored->no_update )
+		);
+	}
+
+	/**
+	 * Test: a database error while removing a no_update entry leaves every offer stored.
+	 *
+	 * This plugin is not in the response list, so the failed update must not delete
+	 * the row. Another plugin's offer stays installable.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_keeps_other_offers_when_a_database_error_meets_only_a_no_update_entry(): void {
+		$basename    = 'bricks-mcp/bricks-mcp.php';
+		$previous    = $GLOBALS['wpdb'];
+		$using_cache = wp_using_ext_object_cache();
+		wp_using_ext_object_cache( false );
+		set_site_transient(
+			'update_plugins',
+			(object) [
+				'response'  => [
+					'other/other.php' => (object) [
+						'new_version' => '1.0.0',
+						'package'     => 'https://downloads.wordpress.org/plugin/other.1.0.0.zip',
+					],
+				],
+				'no_update' => [
+					$basename         => (object) [ 'new_version' => '2.0.0' ],
+					'third/third.php' => (object) [ 'new_version' => '3.0.0' ],
+				],
+			]
+		);
+		$errors = new class() extends \wpdb {
+			public function query( string $query ): int|false {
+				if ( str_contains( $query, 'UPDATE' ) && str_contains( $query, '_site_transient_update_plugins' ) ) {
+					return false;
+				}
+
+				return parent::query( $query );
+			}
+		};
+		$GLOBALS['wpdb'] = $errors;
+
+		try {
+			UpdateChecker::forget_update_offer();
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+			wp_using_ext_object_cache( $using_cache );
+		}
+
+		$stored = get_option( '_site_transient_update_plugins', false );
+
+		$this->assertIsObject( $stored );
+		$this->assertSame( [ 'other/other.php' ], array_keys( (array) $stored->response ) );
+		$this->assertSame( '1.0.0', $stored->response['other/other.php']->new_version );
+		$this->assertSame(
+			[
+				'bricks-mcp/bricks-mcp.php' => '2.0.0',
+				'third/third.php'           => '3.0.0',
+			],
+			array_map( static fn( object $offer ): string => $offer->new_version, (array) $stored->no_update )
+		);
+	}
+
+	/**
+	 * Test: a refresh that replaces the row after the final read is left in place.
+	 *
+	 * The read still shows this plugin's offer. Deleting whatever is stored now
+	 * would drop the newer record, which lists only another plugin.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_keeps_a_newer_record_written_after_the_final_read(): void {
+		$basename    = 'bricks-mcp/bricks-mcp.php';
+		$previous    = $GLOBALS['wpdb'];
+		$using_cache = wp_using_ext_object_cache();
+		wp_using_ext_object_cache( false );
+		set_site_transient(
+			'update_plugins',
+			(object) [
+				'response'  => [
+					$basename         => (object) [
+						'new_version' => '99.0.0',
+						'package'     => 'https://github.com/cristianuibar/bricks-mcp/releases/download/v99.0.0/bricks-mcp.zip',
+					],
+					'other/other.php' => (object) [
+						'new_version' => '1.0.0',
+						'package'     => 'https://downloads.wordpress.org/plugin/other.1.0.0.zip',
+					],
+				],
+				'no_update' => [
+					'third/third.php' => (object) [ 'new_version' => '3.0.0' ],
+				],
+			]
+		);
+		$refreshes = new class() extends \wpdb {
+			private int $reads = 0;
+
+			public function query( string $query ): int|false {
+				if ( str_contains( $query, 'UPDATE' ) && str_contains( $query, '_site_transient_update_plugins' ) ) {
+					return 0;
+				}
+
+				return parent::query( $query );
+			}
+
+			public function get_row( string $query ): ?object {
+				$row = parent::get_row( $query );
+				if ( ! str_contains( $query, '_site_transient_update_plugins' ) ) {
+					return $row;
+				}
+				++$this->reads;
+				if ( 4 !== $this->reads ) {
+					return $row;
+				}
+				$GLOBALS['_bricks_mcp_test_options']['_site_transient_update_plugins'] = (object) [
+					'response' => [
+						'other/other.php' => (object) [
+							'new_version' => '1.2.0',
+							'package'     => 'https://downloads.wordpress.org/plugin/other.1.2.0.zip',
+						],
+					],
+				];
+
+				return $row;
+			}
+		};
+		$GLOBALS['wpdb'] = $refreshes;
+
+		try {
+			UpdateChecker::forget_update_offer();
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+			wp_using_ext_object_cache( $using_cache );
+		}
+
+		$stored = get_option( '_site_transient_update_plugins', false );
+
+		$this->assertIsObject( $stored );
+		$this->assertSame( [ 'other/other.php' ], array_keys( (array) $stored->response ) );
+		$this->assertSame( '1.2.0', $stored->response['other/other.php']->new_version );
+		$this->assertFalse( isset( $stored->no_update ) );
+	}
+
 	/**
 	 * Test: a persistent object cache cannot compare and swap, so an offer for
 	 * this plugin clears the whole update list. Other plugins stay when this

@@ -425,7 +425,9 @@ final class Media implements Module {
 
 			// The attachment may already be in use, so a failure here keeps it for the next retry. A legacy attachment is
 			// returned as it is, since its credit is only a backfill.
-			$recorded = $this->record_unsplash_attribution( $existing_id, $photographer, $photographer_url, $write_name );
+			$credit_backfill = '' === (string) get_post_meta( $existing_id, self::UNSPLASH_PENDING_META_KEY, true )
+				&& ! str_starts_with( wp_basename( (string) get_post_meta( $existing_id, '_wp_attached_file', true ) ), 'unsplash-' );
+			$recorded        = $this->record_unsplash_attribution( $existing_id, $photographer, $photographer_url, $write_name );
 			if ( is_wp_error( $recorded ) ) {
 				return $pending ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 			}
@@ -437,7 +439,7 @@ final class Media implements Module {
 			}
 			$finished = $this->saved_unsplash_credit( $existing_id );
 
-			return null !== $finished && '' !== $finished['name']
+			return null !== $finished && '' !== $finished['name'] && ! $credit_backfill
 				? array_merge( $completed, [ 'duplicate' => false ] )
 				: $completed;
 		}
@@ -1439,7 +1441,7 @@ final class Media implements Module {
 			&& is_string( $decoded['url'] )
 			&& '' !== $decoded['url'];
 
-		return $provisional
+		return ( $provisional && current_user_can( 'edit_post', $attachment_id ) )
 			|| '' !== (string) get_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY, true )
 			|| str_starts_with( wp_basename( (string) get_post_meta( $attachment_id, '_wp_attached_file', true ) ), 'unsplash-' )
 			? 'pending'

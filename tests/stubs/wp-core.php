@@ -335,6 +335,10 @@ if ( ! class_exists( 'wpdb' ) ) {
 			if ( null !== $replaced ) {
 				return $replaced;
 			}
+			$deleted = $this->delete_option_if_unchanged( $query );
+			if ( null !== $deleted ) {
+				return $deleted;
+			}
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$table  = preg_quote( $this->postmeta, '/' );
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
@@ -405,6 +409,42 @@ if ( ! class_exists( 'wpdb' ) ) {
 				return 0;
 			}
 			$GLOBALS['_bricks_mcp_test_options'][ $name ] = maybe_unserialize( $new );
+			return 1;
+		}
+
+		/**
+		 * Conditional DELETE of an option or site-meta row. Null when $query is not that statement.
+		 *
+		 * The value comparison is binary, so a concurrent write of other bytes does not match.
+		 *
+		 * @param string $query Prepared DELETE.
+		 * @return int|null Rows deleted, 0 when the stored bytes differ, null for a different statement.
+		 */
+		protected function delete_option_if_unchanged( string $query ): ?int {
+			$quoted   = "'((?:[^'\\\\]|\\\\.)*)'";
+			$utf8     = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
+			$options  = preg_quote( $this->options, '/' );
+			$site     = preg_quote( $this->sitemeta, '/' );
+			$name     = null;
+			$expected = null;
+			if ( preg_match( "/^\\s*DELETE\\s+FROM\\s+(?-i:{$options})\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'option_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
+				$name     = stripslashes( $matches[1] );
+				$expected = stripslashes( $matches[2] );
+			} elseif ( preg_match( "/^\\s*DELETE\\s+FROM\\s+(?-i:{$site})\\s+WHERE\\s+site_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
+				$name     = stripslashes( $matches[2] );
+				$expected = stripslashes( $matches[3] );
+			}
+			if ( null === $name || null === $expected ) {
+				return null;
+			}
+			if ( ! array_key_exists( $name, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+				return 0;
+			}
+			$stored = (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_options'][ $name ] );
+			if ( $stored !== $expected ) {
+				return 0;
+			}
+			unset( $GLOBALS['_bricks_mcp_test_options'][ $name ] );
 			return 1;
 		}
 

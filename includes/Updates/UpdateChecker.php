@@ -465,6 +465,7 @@ final class UpdateChecker {
 
 			$replaced = self::replace_update_plugins_option( $option_name, $raw, $updates );
 			if ( false === $replaced ) {
+				self::delete_unchanged_update_plugins_offer( $option_name, $raw );
 				return;
 			}
 			if ( $replaced > 0 ) {
@@ -472,6 +473,13 @@ final class UpdateChecker {
 				return;
 			}
 		}
+
+		$raw = self::read_raw_update_plugins_option( $option_name );
+		if ( ! is_string( $raw ) ) {
+			return;
+		}
+
+		self::delete_unchanged_update_plugins_offer( $option_name, $raw );
 	}
 
 	/**
@@ -577,6 +585,75 @@ final class UpdateChecker {
 				$wpdb->prepare(
 					"UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST( CONVERT( option_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
 					$serialized,
+					$option_name,
+					$expected_raw
+				)
+			);
+		}
+
+		return false === $result ? false : (int) $result;
+	}
+
+	/**
+	 * Delete the stored update row when that read still offers this plugin and its bytes are unchanged.
+	 *
+	 * @param string $option_name  Option name (`_site_transient_update_plugins`).
+	 * @param string $expected_raw Serialized value of the last read.
+	 * @return void
+	 */
+	private static function delete_unchanged_update_plugins_offer( string $option_name, string $expected_raw ): void {
+		if ( ! self::cached_update_offers_plugin( maybe_unserialize( $expected_raw ) ) ) {
+			return;
+		}
+
+		$deleted = self::delete_update_plugins_row( $option_name, $expected_raw );
+		if ( false === $deleted ) {
+			return;
+		}
+		if ( $deleted > 0 ) {
+			self::refresh_update_plugins_option_cache( $option_name, false );
+			return;
+		}
+
+		$raw = self::read_raw_update_plugins_option( $option_name );
+		if ( ! is_string( $raw ) ) {
+			self::refresh_update_plugins_option_cache( $option_name, false );
+			return;
+		}
+
+		$updates = maybe_unserialize( $raw );
+		if ( self::cached_update_offers_plugin( $updates ) ) {
+			return;
+		}
+
+		self::refresh_update_plugins_option_cache( $option_name, $updates );
+	}
+
+	/**
+	 * Delete the stored transient when it still holds $expected_raw.
+	 *
+	 * @param string $option_name  Option name (`_site_transient_update_plugins`).
+	 * @param string $expected_raw Serialized value read before the delete.
+	 * @return int|false Rows deleted, 0 when a concurrent write kept the row, false when the database refused the DELETE.
+	 */
+	private static function delete_update_plugins_row( string $option_name, string $expected_raw ): int|false {
+		global $wpdb;
+
+		if ( is_multisite() ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- delete_site_option() cannot match the previous value in its DELETE.
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$wpdb->sitemeta} WHERE site_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+					(int) get_current_network_id(),
+					$option_name,
+					$expected_raw
+				)
+			);
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- delete_option() cannot match the previous value in its DELETE.
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$wpdb->options} WHERE option_name = %s AND CAST( CONVERT( option_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
 					$option_name,
 					$expected_raw
 				)
