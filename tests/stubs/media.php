@@ -211,6 +211,37 @@ namespace BricksMCP\Abilities {
 		}
 	}
 
+	if ( ! function_exists( __NAMESPACE__ . '\wp_cache_delete' ) ) {
+		/**
+		 * Drop a cached post object as well as the post_meta group the global stub already clears.
+		 *
+		 * @param int|string $key   Cache key.
+		 * @param string     $group Cache group.
+		 * @return bool
+		 */
+		function wp_cache_delete( int|string $key, string $group = '' ): bool {
+			if ( 'posts' === $group && is_array( $GLOBALS['_bricks_mcp_test_post_cache'] ?? null ) ) {
+				unset( $GLOBALS['_bricks_mcp_test_post_cache'][ (int) $key ] );
+			}
+
+			return \wp_cache_delete( $key, $group );
+		}
+	}
+
+	if ( ! function_exists( __NAMESPACE__ . '\clean_post_cache' ) ) {
+		/**
+		 * Count a full post-cache clean, which in WordPress also bumps the posts last-changed time.
+		 *
+		 * @param int|\WP_Post $post Post ID or object.
+		 * @return void
+		 */
+		function clean_post_cache( int|\WP_Post $post ): void {
+			$GLOBALS['_bricks_mcp_test_posts_last_changed'] = (int) ( $GLOBALS['_bricks_mcp_test_posts_last_changed'] ?? 0 ) + 1;
+
+			\clean_post_cache( $post );
+		}
+	}
+
 	if ( ! function_exists( __NAMESPACE__ . '\wp_update_post' ) ) {
 		/**
 		 * Allow Media tests to simulate failed post updates without affecting other tests.

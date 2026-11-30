@@ -69,6 +69,7 @@ final class MediaTest extends TestCase {
 		$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail']  = null;
 		$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']   = [];
 		$GLOBALS['_bricks_mcp_test_media_delete_post_meta_fail']     = false;
+		$GLOBALS['_bricks_mcp_test_posts_last_changed']              = 0;
 	}
 
 	/**
@@ -1081,6 +1082,80 @@ final class MediaTest extends TestCase {
 		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $original->get_error_code() );
 		$this->assertSame( [ 'status' => 403 ], $original->get_error_data() );
 		$this->assertSame( 0, $uploads );
+	}
+
+	/**
+	 * A read-only retry of an unfinished import reads a parent made private during the request from that post alone.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_read_only_retry_sees_private_ancestor_without_busting_post_queries(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 15,
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+			]
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 700,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_parent' => 15,
+			]
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_parent' => 700,
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_post_cache']       = [];
+		$this->assertSame( 'publish', get_post( 15 )->post_status );
+		$this->assertSame( 700, get_post( 42 )->post_parent );
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = false;
+		$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] = static function (): bool {
+			$post = get_post( 42 );
+			while ( $post && 'attachment' === $post->post_type && 'inherit' === $post->post_status && (int) $post->post_parent > 0 ) {
+				$post = get_post( (int) $post->post_parent );
+			}
+
+			return ! $post || 'private' !== $post->post_status;
+		};
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function (): array {
+			$GLOBALS['_bricks_mcp_test_posts'][15]->post_status = 'private';
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => [
+							'name'  => 'Pat',
+							'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+						],
+					]
+				),
+			];
+		};
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $result->get_error_code() );
+		$this->assertSame( [ 'status' => 403 ], $result->get_error_data() );
+		$this->assertSame( 0, $GLOBALS['_bricks_mcp_test_posts_last_changed'] );
+		$this->assertSame( '1', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
 	}
 
 	/**

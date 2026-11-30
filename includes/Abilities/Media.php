@@ -259,7 +259,8 @@ final class Media implements Module {
 		if ( null !== $existing_id ) {
 			// The request may hold the attachment, its meta or its parent post from before the Unsplash request, such as
 			// the target post loaded by the permission check, so the checks below read them afresh.
-			clean_post_cache( $existing_id );
+			wp_cache_delete( $existing_id, 'posts' );
+			wp_cache_delete( $existing_id, 'post_meta' );
 			$existing_post = get_post( $existing_id );
 			if ( ! $existing_post || 'attachment' !== $existing_post->post_type || 'inherit' !== $existing_post->post_status ) {
 				// Its uploader deleted or trashed it during the request, so it is not returned. Another import may have
@@ -268,7 +269,8 @@ final class Media implements Module {
 				$skipped     = [ $existing_id ];
 				$existing_id = $this->find_existing_unsplash_attachment( $photo_id, $skipped );
 				while ( null !== $existing_id ) {
-					clean_post_cache( $existing_id );
+					wp_cache_delete( $existing_id, 'posts' );
+					wp_cache_delete( $existing_id, 'post_meta' );
 					$existing_post = get_post( $existing_id );
 					// An editor may make the replacement private after the lookup. It is still live, so it is not uploaded
 					// again; the checks below decide whether this caller may see it.
@@ -295,7 +297,8 @@ final class Media implements Module {
 				$seen        = [ $existing_id => true ];
 				while ( $ancestor_id > 0 && ! isset( $seen[ $ancestor_id ] ) ) {
 					$seen[ $ancestor_id ] = true;
-					clean_post_cache( $ancestor_id );
+					wp_cache_delete( $ancestor_id, 'posts' );
+					wp_cache_delete( $ancestor_id, 'post_meta' );
 					$ancestor    = get_post( $ancestor_id );
 					$ancestor_id = $ancestor && 'attachment' === $ancestor->post_type && 'inherit' === $ancestor->post_status
 						? (int) ( $ancestor->post_parent ?? 0 )
