@@ -122,6 +122,46 @@ namespace BricksMCP\Abilities {
 		}
 	}
 
+	if ( ! function_exists( __NAMESPACE__ . '\add_post_meta' ) ) {
+		/**
+		 * Insert post meta the way WordPress does, including a unique key, and share the update fail hook.
+		 * A callable in `_bricks_mcp_test_media_before_update_post_meta`, keyed by meta key, runs once before the insert.
+		 *
+		 * @param int    $post_id Post ID.
+		 * @param string $key     Meta key.
+		 * @param mixed  $value   Meta value.
+		 * @param bool   $unique  Whether an existing key refuses the insert.
+		 * @return int|false Meta ID, or false when the insert did not happen.
+		 */
+		function add_post_meta( int $post_id, string $key, mixed $value, bool $unique = false ): int|false {
+			$before = $GLOBALS['_bricks_mcp_test_media_before_update_post_meta'][ $key ] ?? null;
+			if ( is_callable( $before ) ) {
+				unset( $GLOBALS['_bricks_mcp_test_media_before_update_post_meta'][ $key ] );
+				$before( $post_id, $key );
+			}
+			$fail = $GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] ?? false;
+			if ( true === $fail || ( is_array( $fail ) && in_array( $key, $fail, true ) ) ) {
+				$concurrent = $GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] ?? null;
+				if ( is_callable( $concurrent ) ) {
+					$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = null;
+					$concurrent( $post_id, $key );
+				}
+
+				return false;
+			}
+			if ( $unique && metadata_exists( 'post', $post_id, $key ) ) {
+				return false;
+			}
+
+			$result = \update_post_meta( $post_id, $key, $value );
+			if ( false === $result ) {
+				return false;
+			}
+
+			return (int) $GLOBALS['wpdb']->insert_id > 0 ? (int) $GLOBALS['wpdb']->insert_id : 1;
+		}
+	}
+
 	if ( ! function_exists( __NAMESPACE__ . '\delete_post_meta' ) ) {
 		/**
 		 * Allow Media tests to simulate failed post meta deletes without affecting other tests.

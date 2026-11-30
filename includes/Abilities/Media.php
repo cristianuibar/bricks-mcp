@@ -364,9 +364,14 @@ final class Media implements Module {
 			// A user who can read but not edit an unfinished import gets it with the credit from Unsplash, which only an
 			// editor saves on it, rather than a second upload of the photo.
 			if ( ! current_user_can( 'edit_post', $existing_id ) ) {
+				wp_cache_delete( $existing_id, 'post_meta' );
+				$stored = $this->saved_unsplash_credit( $existing_id );
 				$reused = $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+				if ( is_wp_error( $reused ) || null !== $stored ) {
+					return $reused;
+				}
 
-				return is_wp_error( $reused ) ? $reused : array_merge(
+				return array_merge(
 					$reused,
 					[
 						'photographer'    => '' !== $photographer ? $photographer : null,
@@ -477,6 +482,12 @@ final class Media implements Module {
 		$recorded = $this->record_unsplash_attribution( $attachment_id, $photographer, $photographer_url );
 		if ( is_wp_error( $recorded ) ) {
 			return $recorded;
+		}
+
+		$saved_credit = $this->saved_unsplash_credit( $attachment_id );
+		if ( null !== $saved_credit ) {
+			$photographer     = $saved_credit['name'];
+			$photographer_url = $saved_credit['url'];
 		}
 
 		if ( $post_id > 0 ) {
@@ -1227,8 +1238,7 @@ final class Media implements Module {
 	 * @return true|\WP_Error
 	 */
 	private function record_unsplash_attribution( int $attachment_id, string $photographer, string $photographer_url, bool $with_name = true ): true|\WP_Error {
-		// The combined row is the credit, so a failed write leaves no part of it and concurrent imports each save a whole
-		// one, the last of which stays.
+		// The combined row is the credit, so a failed write leaves no part of it.
 		$credit = (string) wp_json_encode(
 			[
 				'name' => $photographer,
@@ -1236,7 +1246,23 @@ final class Media implements Module {
 			],
 			JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
 		);
-		if ( ! $this->write_unsplash_meta( $attachment_id, [ self::UNSPLASH_CREDIT_META_KEY => $credit ] ) ) {
+		wp_cache_delete( $attachment_id, 'post_meta' );
+		if ( null !== $this->saved_unsplash_credit( $attachment_id ) ) {
+			delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
+
+			return true;
+		}
+
+		$added = add_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, wp_slash( $credit ), true );
+		wp_cache_delete( $attachment_id, 'post_meta' );
+		$stored = $this->saved_unsplash_credit( $attachment_id );
+		if ( ! $added || null === $stored || $stored['name'] !== $photographer || $stored['url'] !== $photographer_url ) {
+			if ( null !== $stored ) {
+				delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
+
+				return true;
+			}
+
 			return $this->unsplash_meta_error(
 				[
 					'status'       => 500,
