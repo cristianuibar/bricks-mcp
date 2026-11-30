@@ -1439,7 +1439,7 @@ final class Media implements Module {
 			&& is_string( $decoded['url'] )
 			&& '' !== $decoded['url'];
 
-		return $provisional
+		return ( $provisional && current_user_can( 'edit_post', $attachment_id ) )
 			|| '' !== (string) get_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY, true )
 			|| str_starts_with( wp_basename( (string) get_post_meta( $attachment_id, '_wp_attached_file', true ) ), 'unsplash-' )
 			? 'pending'

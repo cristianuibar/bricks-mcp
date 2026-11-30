@@ -1073,6 +1073,53 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * A reader of an old attachment whose combined credit has no name gets that credit and does not call Unsplash.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_reader_of_unnamed_legacy_credit_makes_no_request(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$stored_url                        = 'https://unsplash.com/@old?utm_source=bricks_mcp&utm_medium=referral';
+		$stored                            = (string) wp_json_encode(
+			[
+				'name' => '',
+				'url'  => $stored_url,
+			],
+			JSON_UNESCAPED_SLASHES
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_title'  => 'Old mountain',
+			],
+			[
+				'_unsplash_photo_id' => 'dup_99',
+				'_wp_attached_file'  => '2024/05/photo-1506744038136-46273834b3fb.jpg',
+				'_unsplash_credit'   => $stored,
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = false;
+		$GLOBALS['_bricks_mcp_test_get_posts_return']             = [ 42 ];
+
+		$results = [];
+		for ( $attempt = 0; $attempt < 3; $attempt++ ) {
+			$results[] = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		}
+
+		$this->assertSame( [], $GLOBALS['_bricks_mcp_test_wp_safe_remote_get_calls'] );
+		foreach ( $results as $result ) {
+			$this->assertIsArray( $result );
+			$this->assertSame( 42, $result['attachmentId'] );
+			$this->assertTrue( $result['duplicate'] );
+			$this->assertNull( $result['photographer'] );
+			$this->assertSame( $stored_url, $result['photographerUrl'] );
+		}
+		$this->assertSame( $stored, get_post_meta( 42, '_unsplash_credit', true ) );
+	}
+
+	/**
 	 * @return void
 	 */
 	public function test_import_unsplash_named_repair_of_legacy_provisional_credit_reports_meta_failure(): void {
