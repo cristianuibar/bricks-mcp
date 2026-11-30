@@ -581,23 +581,35 @@ final class UpdateCheckerTest extends TestCase {
 	}
 
 	/**
-	 * Test: deactivating the plugin drops its cached update offer (an inactive plugin
-	 * loads no verifier) by clearing WordPress's cached updates, so the next update
-	 * check rebuilds them, and never writes back an older copy over offers a
-	 * concurrent cron check stored meanwhile.
+	 * Test: deactivation drops only this plugin's cached update entries.
 	 *
-	 * Runs bricks-mcp.php in a separate PHP process.
+	 * An inactive plugin loads no verifier, so its offer must not stay installable.
+	 * Other plugins stay in response and no_update. A concurrent refresh that
+	 * replaces the cache is kept, including a newer offer for another plugin.
+	 *
+	 * Runs the plugin's deactivation hook in a separate PHP process.
 	 *
 	 * @return void
 	 */
 	public function test_deactivation_removes_cached_update_offer(): void {
-		foreach ( [ 'concurrent-refresh', '' ] as $scenario ) {
+		$expected = [
+			''                   => [
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			'concurrent-refresh' => [
+				'response'  => [ 'other/other.php' => '1.0.1' ],
+				'no_update' => null,
+			],
+		];
+
+		foreach ( $expected as $scenario => $offers ) {
 			$output = [];
 			$status = 1;
 			exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/deactivation.php' ) . ' ' . escapeshellarg( $scenario ) . ' 2>&1', $output, $status );
 
 			$this->assertSame( 0, $status, implode( "\n", $output ) );
-			$this->assertSame( [ 'offers' => null ], json_decode( implode( "\n", $output ), true ), "Scenario '{$scenario}' left cached offers." );
+			$this->assertSame( $offers, json_decode( implode( "\n", $output ), true ), "Scenario '{$scenario}' changed another plugin's cached offer." );
 		}
 	}
 

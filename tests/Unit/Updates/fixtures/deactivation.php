@@ -5,8 +5,8 @@
  * Executed in its own PHP process by UpdateCheckerTest. With the argument
  * "concurrent-refresh", a cron update check stores a fresh update_plugins
  * transient right after the deactivation hook reads it. Prints a JSON result
- * with the cached offers (plugin file => version), or null when WordPress has
- * no cached update data and checks again.
+ * with this plugin removed from response and no_update: each bucket is
+ * plugin file => version, or null when that bucket is absent.
  *
  * @package BricksMCP
  * @license GPL-2.0-or-later
@@ -16,11 +16,12 @@ declare(strict_types=1);
 
 require __DIR__ . '/load-plugin.php';
 
-// WordPress cached an installable offer for this plugin and for another plugin.
+// WordPress cached an installable offer for this plugin and for another plugin,
+// and a no_update row for this plugin and for a third plugin.
 set_site_transient(
 	'update_plugins',
 	(object) [
-		'response' => [
+		'response'  => [
 			'bricks-mcp/bricks-mcp.php' => (object) [
 				'new_version' => '99.0.0',
 				'package'     => 'https://github.com/cristianuibar/bricks-mcp/releases/download/v99.0.0/bricks-mcp.zip',
@@ -28,6 +29,14 @@ set_site_transient(
 			'other/other.php'           => (object) [
 				'new_version' => '1.0.0',
 				'package'     => 'https://downloads.wordpress.org/plugin/other.1.0.0.zip',
+			],
+		],
+		'no_update' => [
+			'bricks-mcp/bricks-mcp.php' => (object) [
+				'new_version' => '2.0.0',
+			],
+			'third/third.php'           => (object) [
+				'new_version' => '3.0.0',
 			],
 		],
 	]
@@ -65,4 +74,17 @@ if ( isset( $GLOBALS['_bricks_mcp_test_deactivation_hook'] ) ) {
 
 $updates = get_site_transient( 'update_plugins' );
 
-echo wp_json_encode( [ 'offers' => is_object( $updates ) ? array_map( static fn( $offer ) => $offer->new_version, $updates->response ) : null ] );
+$bucket_versions = static function ( string $bucket ) use ( $updates ): ?array {
+	if ( ! is_object( $updates ) || ! isset( $updates->{$bucket} ) || ! is_array( $updates->{$bucket} ) ) {
+		return null;
+	}
+
+	return array_map( static fn( $offer ) => $offer->new_version, $updates->{$bucket} );
+};
+
+echo wp_json_encode(
+	[
+		'response'  => $bucket_versions( 'response' ),
+		'no_update' => $bucket_versions( 'no_update' ),
+	]
+);

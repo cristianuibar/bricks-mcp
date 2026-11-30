@@ -430,24 +430,58 @@ final class UpdateChecker {
 	}
 
 	/**
-	 * Remove this plugin's offer from WordPress's cached plugin updates.
+	 * Remove this plugin's entries from WordPress's cached plugin updates.
 	 *
 	 * Runs on plugin deactivation: an inactive plugin loads no verifier, so a
-	 * cached offer must not stay installable.
-	 *
-	 * The cached updates are deleted, not rewritten without the offer: writing back
-	 * the copy read here would replace offers a concurrent update check stored in
-	 * the meantime with older ones. WordPress checks all plugins again on its next
-	 * update check (the Plugins screen deactivation returns to runs one).
+	 * cached offer must not stay installable. Other plugins' offers are kept.
+	 * A cache a concurrent check stored after the read is left as stored, unless
+	 * it still lists this plugin, in which case only this plugin's entries go.
 	 *
 	 * @return void
 	 */
 	public static function forget_update_offer(): void {
 		$updates = get_site_transient( 'update_plugins' );
 
-		if ( is_object( $updates ) && isset( $updates->response[ BRICKS_MCP_PLUGIN_BASENAME ] ) ) {
-			delete_site_transient( 'update_plugins' );
+		if ( ! self::drop_cached_plugin_entries( $updates ) ) {
+			return;
 		}
+
+		$current = get_site_transient( 'update_plugins' );
+
+		if ( $current !== $updates ) {
+			if ( ! self::drop_cached_plugin_entries( $current ) ) {
+				return;
+			}
+
+			$updates = $current;
+		}
+
+		set_site_transient( 'update_plugins', $updates );
+	}
+
+	/**
+	 * Drop this plugin from the response and no_update lists of a cached update record.
+	 *
+	 * @param mixed $updates Value of the update_plugins site transient.
+	 * @return bool Whether an entry was removed.
+	 */
+	private static function drop_cached_plugin_entries( mixed $updates ): bool {
+		if ( ! is_object( $updates ) ) {
+			return false;
+		}
+
+		$removed = false;
+
+		foreach ( [ 'response', 'no_update' ] as $bucket ) {
+			if ( ! isset( $updates->{$bucket} ) || ! is_array( $updates->{$bucket} ) || ! array_key_exists( BRICKS_MCP_PLUGIN_BASENAME, $updates->{$bucket} ) ) {
+				continue;
+			}
+
+			unset( $updates->{$bucket}[ BRICKS_MCP_PLUGIN_BASENAME ] );
+			$removed = true;
+		}
+
+		return $removed;
 	}
 
 	/**
