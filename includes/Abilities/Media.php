@@ -250,6 +250,11 @@ final class Media implements Module {
 
 		$api_key = $this->get_unsplash_api_key();
 		if ( '' === $api_key ) {
+			$stored_credit = null !== $existing_id ? $this->saved_unsplash_credit( $existing_id ) : null;
+			if ( null !== $existing_id && $pending && null !== $stored_credit && '' === $stored_credit['name'] ) {
+				return $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+			}
+
 			return $this->missing_unsplash_key_error();
 		}
 
@@ -336,7 +341,18 @@ final class Media implements Module {
 		if ( is_wp_error( $photo ) ) {
 			// A legacy attachment deduplicates: when Unsplash cannot credit it, it is returned as it is, unless an editor
 			// made it unreadable to this caller during the request, as the checks below refuse it after a successful one.
-			$reusable = null !== $existing_id && ! $pending
+			$stored_credit       = null !== $existing_id ? $this->saved_unsplash_credit( $existing_id ) : null;
+			$refresh_unavailable = in_array(
+				$photo->get_error_code(),
+				[
+					'bricks_mcp_unsplash_http_error',
+					'bricks_mcp_unsplash_api_error',
+					'bricks_mcp_unsplash_not_found',
+				],
+				true
+			);
+			$reusable            = null !== $existing_id
+				&& ( ! $pending || ( $refresh_unavailable && null !== $stored_credit && '' === $stored_credit['name'] ) )
 				&& ( current_user_can( 'edit_post', $existing_id ) || current_user_can( 'read_post', $existing_id ) );
 
 			return $reusable ? $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id ) : $photo;
@@ -1309,7 +1325,7 @@ final class Media implements Module {
 				return true;
 			}
 
-			if ( null !== $stored ) {
+			if ( null !== $stored && '' === $photographer ) {
 				return true;
 			}
 
