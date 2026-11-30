@@ -947,7 +947,7 @@ final class Quality implements Module {
 	 * @param string               $id       Element ID.
 	 * @param string               $name     Element type.
 	 * @param array<string, mixed> $settings Element settings.
-	 * @param array<string, mixed> $labels   Whether the element with each HTML id renders a name; null when unknown.
+	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
 	 * @return array<int, array<string, mixed>>
 	 */
 	private function lint_link_name( string $id, string $name, array $settings, array $labels ): array {
@@ -1133,8 +1133,10 @@ final class Quality implements Module {
 	/**
 	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked.
 	 *
+	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
+	 *
 	 * @param array<int, array<string, mixed>> $elements Elements of the page.
-	 * @return array<string, bool|null>
+	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>}
 	 */
 	private function label_ids( array $elements ): array {
 		$by_id = [];
@@ -1145,44 +1147,51 @@ final class Quality implements Module {
 			}
 		}
 
-		$named  = [];
-		$labels = [];
+		$named     = [];
+		$labels    = [];
+		$unchecked = [];
 
 		// The first element with an id is the one the browser resolves, and an element renders before the HTML in its text.
 		foreach ( $elements as $element ) {
+			$text    = $this->settings_of( $element )['text'] ?? null;
 			$labels += array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), $this->renders_name( $element, $by_id, $named ) );
-			$labels += $this->inline_label_ids( $this->settings_of( $element )['text'] ?? null );
+			$inline  = $this->inline_label_ids( $text );
+
+			if ( null === $inline ) {
+				$unchecked[] = $text;
+			} else {
+				$labels += $inline;
+			}
 		}
 
-		return $labels;
+		return [
+			'ids'       => $labels,
+			'unchecked' => $unchecked,
+		];
 	}
 
 	/**
-	 * Whether each element with an id in the HTML of a text setting renders a name; null for every id when the HTML could not be checked.
+	 * Whether each element with an id in the HTML of a text setting renders a name; null when the HTML holds an id but could not be parsed.
 	 *
 	 * @param mixed $html Stored text setting.
-	 * @return array<string, bool|null>
+	 * @return array<string, bool>|null
 	 */
-	private function inline_label_ids( mixed $html ): array {
+	private function inline_label_ids( mixed $html ): ?array {
 		if ( ! is_string( $html ) || 1 !== preg_match( '/\sid\s*=/i', $html ) ) {
 			return [];
 		}
 
-		$body   = $this->parse_html( $html );
-		$labels = [];
+		$body = $this->parse_html( $html );
 
 		if ( null === $body ) {
-			// The ids still exist on the page, so an aria-labelledby to them must not fall back to aria-label unchecked.
-			preg_match_all( '/\sid\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))/i', $html, $matches, PREG_SET_ORDER );
+			return null;
+		}
 
-			foreach ( $matches as $match ) {
-				$labels += [ trim( html_entity_decode( implode( '', array_slice( $match, 1 ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) => null ];
-			}
-		} else {
-			foreach ( $body->getElementsByTagName( '*' ) as $node ) {
-				if ( $node->hasAttribute( 'id' ) ) {
-					$labels += [ trim( $node->getAttribute( 'id' ) ) => $this->node_named( $node ) ];
-				}
+		$labels = [];
+
+		foreach ( $body->getElementsByTagName( '*' ) as $node ) {
+			if ( $node->hasAttribute( 'id' ) ) {
+				$labels += [ trim( $node->getAttribute( 'id' ) ) => $this->node_named( $node ) ];
 			}
 		}
 
@@ -1201,6 +1210,17 @@ final class Quality implements Module {
 		if ( ! class_exists( \DOMDocument::class ) ) {
 			return null;
 		}
+
+		// libxml 2.9 knows only the HTML 4 entities and keeps &NewLine; as text, so named entities become their characters first; markup characters stay encoded.
+		$html = (string) preg_replace_callback(
+			'/&[A-Za-z][A-Za-z0-9]{1,31};/',
+			static function ( array $entity ): string {
+				$decoded = html_entity_decode( $entity[0], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+				return false === strpbrk( $decoded, '<>&"\'' ) ? $decoded : $entity[0];
+			},
+			$html
+		);
 
 		// libxml stops reading at a NUL byte without an error, so replace NUL like browsers do.
 		$document = new \DOMDocument();
@@ -1275,12 +1295,16 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether _attributes hide an element from a name it is part of.
+	 * Whether an element is left out of a name it is part of: _display none, _visibility hidden, or aria-hidden="true" or hidden in _attributes.
 	 *
 	 * @param array<string, mixed> $settings Element settings.
 	 * @return bool
 	 */
-	private function attributes_hide( array $settings ): bool {
+	private function element_hidden( array $settings ): bool {
+		if ( 'none' === strtolower( trim( (string) ( is_scalar( $settings['_display'] ?? null ) ? $settings['_display'] : '' ) ) ) || 'hidden' === strtolower( trim( (string) ( is_scalar( $settings['_visibility'] ?? null ) ? $settings['_visibility'] : '' ) ) ) ) {
+			return true;
+		}
+
 		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
 			$name = is_array( $attribute ) ? strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) : '';
 
@@ -1295,16 +1319,28 @@ final class Quality implements Module {
 	/**
 	 * Ids in an aria-labelledby attribute that an element on the page renders, with whether that element renders a name.
 	 *
-	 * @param array<string, mixed>     $settings Element settings.
-	 * @param array<string, bool|null> $labels   Whether the element with each HTML id renders a name; null when unknown.
+	 * An id that occurs anywhere in text HTML that could not be parsed is unknown (null).
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
 	 * @return array<string, bool|null>
 	 */
 	private function labelledby_targets( array $settings, array $labels ): array {
-		$targets = [];
+		$known     = $labels['ids'] ?? [];
+		$unchecked = $labels['unchecked'] ?? [];
+		$targets   = [];
 
 		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
-			if ( is_array( $attribute ) && 'aria-labelledby' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
-				$targets += array_intersect_key( $labels, array_flip( preg_split( '/\s+/', trim( (string) ( $attribute['value'] ?? '' ) ), -1, PREG_SPLIT_NO_EMPTY ) ) );
+			if ( ! is_array( $attribute ) || 'aria-labelledby' !== strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
+				continue;
+			}
+
+			foreach ( preg_split( '/\s+/', trim( (string) ( $attribute['value'] ?? '' ) ), -1, PREG_SPLIT_NO_EMPTY ) as $ref ) {
+				if ( array_key_exists( $ref, $known ) ) {
+					$targets += [ $ref => $known[ $ref ] ];
+				} elseif ( [] !== array_filter( $unchecked, static fn( string $html ): bool => str_contains( $html, $ref ) ) ) {
+					$targets += [ $ref => null ];
+				}
 			}
 		}
 
@@ -1338,7 +1374,7 @@ final class Quality implements Module {
 				break;
 			}
 
-			if ( ! is_scalar( $child ) || ! isset( $by_id[ (string) $child ] ) || $this->attributes_hide( $this->settings_of( $by_id[ (string) $child ] ) ) ) {
+			if ( ! is_scalar( $child ) || ! isset( $by_id[ (string) $child ] ) || $this->element_hidden( $this->settings_of( $by_id[ (string) $child ] ) ) ) {
 				continue;
 			}
 
@@ -1406,7 +1442,7 @@ final class Quality implements Module {
 	 *
 	 * @param array<string, mixed> $settings Element settings.
 	 * @param array<string, mixed> $link     Link settings.
-	 * @param array<string, mixed> $labels   Whether the element with each HTML id renders a name; null when unknown.
+	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
 	 * @return bool
 	 */
 	private function has_link_name( array $settings, array $link, array $labels ): bool {

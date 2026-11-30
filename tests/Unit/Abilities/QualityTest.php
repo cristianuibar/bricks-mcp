@@ -406,6 +406,8 @@ final class QualityTest extends TestCase {
 
 		$caption['children'] = [ 'txt003' ];
 		$starred['children'] = [ 'txt009' ];
+		$display             = $this->element( 'cap011', 'div', [ '_cssId' => 'display-caption' ] );
+		$display['children'] = [ 'txt011' ];
 		$this->fake_elements(
 			[
 				$this->element( 'cap001', 'text-basic', [ '_cssId' => 'account-caption', 'text' => ' <span></span> ' ] ),
@@ -420,6 +422,10 @@ final class QualityTest extends TestCase {
 				$starred,
 				$this->element( 'txt009', 'text-basic', [ 'text' => '★★★', '_attributes' => [ [ 'name' => 'aria-hidden', 'value' => 'true' ] ] ] ),
 				$this->element( 'cap010', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span id="deep-caption">Contul meu</span>' ] ),
+				$display,
+				$this->element( 'txt011', 'text-basic', [ 'text' => '★', '_display' => 'none' ] ),
+				$this->element( 'cap012', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span data-note=" id=\'q" id="note-caption"\'></span>' ] ),
+				$this->element( 'cap013', 'text', [ '_cssId' => 'newline-caption', 'text' => '<span>&NewLine;&Tab;</span>' ] ),
 				$labelled( 'icon01', 'account-caption' ),
 				$labelled( 'icon02', 'missing-caption' ),
 				$labelled( 'icon03', 'brxe-cap002' ),
@@ -436,6 +442,9 @@ final class QualityTest extends TestCase {
 				$labelled( 'icon14', 'inline-star' ),
 				$labelled( 'icon15', 'rating-caption' ),
 				$labelled( 'icon16', 'deep-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon17', 'display-caption' ),
+				$labelled( 'icon18', 'note-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon19', 'newline-caption' ),
 				$this->element(
 					'btn001',
 					'button',
@@ -452,7 +461,7 @@ final class QualityTest extends TestCase {
 		$fixes  = array_column( $report['issues'], 'fix', 'elementId' );
 		$texts  = array_column( $report['issues'], 'message', 'elementId' );
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'icon13', 'icon14', 'icon15', 'icon16', 'btn001' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'icon13', 'icon14', 'icon15', 'icon16', 'icon17', 'icon18', 'icon19', 'btn001' ] ], $this->ids_by_type( $report ) );
 		$this->assertStringContainsString( 'bricks/update-element for icon07, remove the aria-labelledby entry from _attributes', $fixes['icon07'] );
 		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
 		$this->assertStringContainsString( 'points to text HTML that could not be checked', $texts['icon16'] );
