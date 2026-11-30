@@ -947,7 +947,7 @@ final class Quality implements Module {
 	 * @param string               $id       Element ID.
 	 * @param string               $name     Element type.
 	 * @param array<string, mixed> $settings Element settings.
-	 * @param array<string, int>   $labels   HTML ids of elements that render a name, as keys.
+	 * @param array<string, bool>  $labels   Whether the element with each HTML id renders a name.
 	 * @return array<int, array<string, mixed>>
 	 */
 	private function lint_link_name( string $id, string $name, array $settings, array $labels ): array {
@@ -955,6 +955,18 @@ final class Quality implements Module {
 
 		if ( null === $link || $this->has_link_name( $settings, $link, $labels ) ) {
 			return [];
+		}
+
+		if ( [] !== $this->labelledby_targets( $settings, $labels ) ) {
+			return [
+				$this->issue(
+					$id,
+					'warning',
+					'link_without_accessible_name',
+					sprintf( 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.', $id, $name ),
+					sprintf( 'Give the element that aria-labelledby points to visible text, or call bricks/update-element for %s, remove the aria-labelledby entry from _attributes and set link.ariaLabel to the link destination, for example "My account". Send the complete current _attributes and link.', $id )
+				),
+			];
 		}
 
 		if ( 'image' === $name ) {
@@ -1113,10 +1125,10 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * HTML ids of elements that render a name through their text, image alt, aria-label, title or a descendant.
+	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant.
 	 *
 	 * @param array<int, array<string, mixed>> $elements Elements of the page.
-	 * @return array<string, int>
+	 * @return array<string, bool>
 	 */
 	private function label_ids( array $elements ): array {
 		$by_id = [];
@@ -1130,13 +1142,31 @@ final class Quality implements Module {
 		$named  = [];
 		$labels = [];
 
+		// The first element with an id is the one the browser resolves.
 		foreach ( $elements as $element ) {
-			if ( $this->renders_name( $element, $by_id, $named ) ) {
-				$labels = array_merge( $labels, array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ) );
+			$labels += array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), $this->renders_name( $element, $by_id, $named ) );
+		}
+
+		return $labels;
+	}
+
+	/**
+	 * Ids in an aria-labelledby attribute that an element on the page renders, with whether that element renders a name.
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @param array<string, bool>  $labels   Whether the element with each HTML id renders a name.
+	 * @return array<string, bool>
+	 */
+	private function labelledby_targets( array $settings, array $labels ): array {
+		$targets = [];
+
+		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
+			if ( is_array( $attribute ) && 'aria-labelledby' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
+				$targets += array_intersect_key( $labels, array_flip( preg_split( '/\s+/', trim( (string) ( $attribute['value'] ?? '' ) ), -1, PREG_SPLIT_NO_EMPTY ) ) );
 			}
 		}
 
-		return array_flip( $labels );
+		return $targets;
 	}
 
 	/**
@@ -1199,14 +1229,23 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether an aria-label, title or an aria-labelledby that points to a named element names the element or its link.
+	 * Whether an aria-label or title names the element or its link.
+	 *
+	 * An aria-labelledby that points to an element on the page decides the name instead, so it names the link only when one of those elements renders a name.
+	 * Ids the page does not render are ignored, as the browser does.
 	 *
 	 * @param array<string, mixed> $settings Element settings.
 	 * @param array<string, mixed> $link     Link settings.
-	 * @param array<string, int>   $labels   HTML ids of elements that render a name, as keys.
+	 * @param array<string, bool>  $labels   Whether the element with each HTML id renders a name.
 	 * @return bool
 	 */
 	private function has_link_name( array $settings, array $link, array $labels ): bool {
+		$targets = $this->labelledby_targets( $settings, $labels );
+
+		if ( [] !== $targets ) {
+			return in_array( true, $targets, true );
+		}
+
 		foreach ( [ $settings, $link ] as $source ) {
 			foreach ( [ 'ariaLabel', 'title' ] as $key ) {
 				if ( is_string( $source[ $key ] ?? null ) && '' !== trim( $source[ $key ] ) ) {
@@ -1216,19 +1255,7 @@ final class Quality implements Module {
 		}
 
 		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
-			if ( ! is_array( $attribute ) ) {
-				continue;
-			}
-
-			$attribute_name = strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) );
-			$value          = trim( (string) ( $attribute['value'] ?? '' ) );
-
-			if ( in_array( $attribute_name, self::LINK_NAME_ATTRIBUTES, true ) && '' !== $value ) {
-				return true;
-			}
-
-			// The browser ignores an id the page does not render or an element without text, so the link stays nameless.
-			if ( 'aria-labelledby' === $attribute_name && [] !== array_intersect_key( $labels, array_flip( preg_split( '/\s+/', $value, -1, PREG_SPLIT_NO_EMPTY ) ) ) ) {
+			if ( is_array( $attribute ) && in_array( strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ), self::LINK_NAME_ATTRIBUTES, true ) && '' !== trim( (string) ( $attribute['value'] ?? '' ) ) ) {
 				return true;
 			}
 		}

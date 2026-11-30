@@ -384,16 +384,16 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
-	 * An icon whose aria-labelledby points to an empty or missing element was reported clean (#664).
+	 * An icon whose aria-labelledby points to an empty or missing element was reported clean (#664), also after following the ariaLabel fix.
 	 *
 	 * @return void
 	 */
 	public function test_aria_labelledby_names_a_link_only_when_it_points_to_an_element_with_text(): void {
-		$labelled = fn( string $id, string $ref ): array => $this->element(
+		$labelled = fn( string $id, string $ref, array $link = [] ): array => $this->element(
 			$id,
 			'icon',
 			[
-				'link'        => [
+				'link'        => $link + [
 					'type' => 'external',
 					'url'  => '/contul-meu/',
 				],
@@ -416,12 +416,26 @@ final class QualityTest extends TestCase {
 				$labelled( 'icon04', 'cart-caption' ),
 				$labelled( 'icon05', 'missing-caption  search-caption' ),
 				$labelled( 'icon06', 'brxe-cap003' ),
+				$labelled( 'icon07', 'account-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon08', 'missing-caption', [ 'ariaLabel' => 'My account' ] ),
+				$this->element(
+					'btn001',
+					'button',
+					[
+						'text'        => 'Contul meu',
+						'link'        => [ 'url' => '/contul-meu/' ],
+						'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'account-caption' ] ],
+					]
+				),
 			]
 		);
 
 		$report = $this->diagnose();
+		$fixes  = array_column( $report['issues'], 'fix', 'elementId' );
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'btn001' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'bricks/update-element for icon07, remove the aria-labelledby entry from _attributes', $fixes['icon07'] );
+		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
 	}
 
 	/**
