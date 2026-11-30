@@ -120,15 +120,15 @@ New:
 Fixes:
 * CSS guard: `update-seo` rejects style markup that remains after text sanitization in supported SEO fields, including when a text-sanitization filter was added after input validation.
 * CSS guard: a quoted link followed by the word "Style", or an unstyled link with a hyphenated attribute, is no longer treated as style markup.
-* SEO update: a field the active plugin cannot store, such as a Slim SEO Twitter title or a Bricks canonical URL, no longer blocks the fields it can store.
-* SEO update: URL fields are checked by the CSS guard again right before they are saved, so an SEO plugin that loads during the request cannot store an unchecked URL.
+* SEO update: once the input passes schema validation, fields the active plugin cannot store, such as a Slim SEO Twitter title or a Bricks canonical URL, are reported as unsupported and skipped instead of blocking the others.
+* SEO update: when the CSS guard is enabled, `update-seo` re-checks the submitted values of the URL fields it is about to write, including fields that became supported after input validation.
 * Slim SEO: when a clear empties the record, the record is deleted only if unchanged, or verified as already gone. A conflicting newer save is kept and reported, and a successful deletion invalidates cached post queries.
 * Rank Math: if a Twitter field fails to save or clear, the use-Facebook toggle keeps its current value. When inheritance stays on, the error names any saved overrides Rank Math will ignore.
 * SEO audit: a second SEO plugin, and Bricks meta tags that are still enabled, are described as output that may print. Confirm them in the published page head. The warning no longer advises a change that would drop a live nosnippet.
-* Unsplash import: the photographer name and profile URL are stored together, so a retry keeps the credit paired. A later retry can complete a credit saved without a name. If Unsplash cannot refresh a provisional credit, a retry falls back to it only when the caller can read the attachment.
-* Unsplash import: a retry can reuse a replacement made private after lookup if the caller has access. If the replacement was trashed or deleted, the retry searches again and rechecks the original attachment in case it was restored.
-* Deactivation removes this plugin's cached update offer and keeps other plugins' offers when WordPress stores them in the database. With a persistent object cache, or when the selective removal cannot complete, the plugin-update cache is cleared until the next update check.
-* The 1.x upgrade guide points to `mcp-adapter-discover-abilities` to find `bricks/*` abilities enabled under Bricks > Settings > AI, and to `bricks-mcp://guide` for the builder guide.
+* Unsplash import: the photographer name and profile URL are stored together, so a retry keeps the credit paired. A later retry can complete a credit saved without a name. For a legacy attachment with a saved nameless credit, a reader gets the saved credit without a request to Unsplash, and an editor can fill in the name; a successful backfill returns `duplicate: true`. If Unsplash cannot refresh a provisional credit, a retry falls back to it only when the caller can read the attachment. A malformed array-valued legacy profile URL is returned as `null`.
+* Unsplash import: a retry can reuse a replacement made private after lookup if the caller has access. If the replacement was trashed or deleted, the retry searches again; if it finds no live replacement, it rechecks the original attachment in case it was restored.
+* Deactivation removes this plugin's entries from the database-backed update cache and keeps other plugins' entries. If that update fails, the cache is deleted only while the stored row is unchanged and still holds an installable offer for this plugin. With a persistent object cache, deactivation clears the plugin-update cache when it holds an offer for this plugin.
+* The 1.x upgrade guide points to `mcp-adapter-discover-abilities` to find `bricks/*` abilities enabled under Bricks > Settings > AI, and to `bricks-mcp://guide` for the Bricks MCP Extensions guide.
 
 = 2.0.2 =
 Maintenance release. No settings change and no action is needed after updating.
