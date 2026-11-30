@@ -10,6 +10,7 @@ declare(strict_types=1);
 
 namespace BricksMCP\Tests\Unit\Abilities;
 
+use BricksMCP\Abilities\Guide;
 use BricksMCP\Abilities\Quality;
 use PHPUnit\Framework\TestCase;
 
@@ -306,6 +307,25 @@ final class QualityTest extends TestCase {
 		$this->assertSame( 'error', $report['issues'][0]['severity'] );
 		$this->assertStringContainsString( 'bricks/update-element for loop01', $report['issues'][0]['fix'] );
 		$this->assertStringContainsString( 'query.objectType', $report['issues'][0]['fix'] );
+	}
+
+	/**
+	 * The guide a client reads must list the query check diagnose-page runs, not call query settings unchecked (#660).
+	 *
+	 * @return void
+	 */
+	public function test_guide_documents_the_query_check_instead_of_calling_query_settings_unchecked(): void {
+		$this->fake_elements( [ $this->element( 'loop01', 'block', [ 'query' => [ 'post_type' => [ 'product' ] ] ] ) ] );
+		$type = $this->diagnose()['issues'][0]['type'];
+
+		foreach ( ( new Guide() )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+		$guide = wp_get_ability( 'bricks-mcp/get-guide' )->execute();
+
+		$this->assertStringContainsString( "\n- `" . $type . '`', $guide, $type . ' is missing from the diagnose-page issue types.' );
+		$this->assertSame( 1, preg_match( '/^Not checked\b.*$/m', $guide, $not_checked ) );
+		$this->assertStringNotContainsString( 'malformed query', $not_checked[0] );
 	}
 
 	/**
