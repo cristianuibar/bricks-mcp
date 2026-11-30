@@ -465,12 +465,23 @@ final class UpdateChecker {
 
 			$replaced = self::replace_update_plugins_option( $option_name, $raw, $updates );
 			if ( false === $replaced ) {
+				delete_site_transient( 'update_plugins' );
 				return;
 			}
 			if ( $replaced > 0 ) {
 				self::refresh_update_plugins_option_cache( $option_name, $updates );
 				return;
 			}
+		}
+
+		$raw = self::read_raw_update_plugins_option( $option_name );
+		if ( ! is_string( $raw ) ) {
+			return;
+		}
+
+		$updates = maybe_unserialize( $raw );
+		if ( self::drop_cached_plugin_entries( $updates ) ) {
+			delete_site_transient( 'update_plugins' );
 		}
 	}
 

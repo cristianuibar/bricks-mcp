@@ -636,6 +636,62 @@ final class UpdateCheckerTest extends TestCase {
 		);
 	}
 
+	public function test_deactivation_drops_the_update_list_when_concurrent_writes_keep_this_plugin_offer(): void {
+		$basename    = 'bricks-mcp/bricks-mcp.php';
+		$previous    = $GLOBALS['wpdb'];
+		$using_cache = wp_using_ext_object_cache();
+		wp_using_ext_object_cache( false );
+		set_site_transient(
+			'update_plugins',
+			(object) [
+				'response'  => [
+					$basename         => (object) [
+						'new_version' => '99.0.0',
+						'package'     => 'https://github.com/cristianuibar/bricks-mcp/releases/download/v99.0.0/bricks-mcp.zip',
+					],
+					'other/other.php' => (object) [
+						'new_version' => '1.0.0',
+						'package'     => 'https://downloads.wordpress.org/plugin/other.1.0.0.zip',
+					],
+				],
+				'no_update' => [
+					$basename         => (object) [ 'new_version' => '2.0.0' ],
+					'third/third.php' => (object) [ 'new_version' => '3.0.0' ],
+				],
+			]
+		);
+		$races = new class() extends \wpdb {
+			public int $attempts = 0;
+
+			public bool $offer_remained = false;
+
+			public function query( string $query ): int|false {
+				if ( $this->attempts < 3 && str_contains( $query, 'UPDATE' ) && str_contains( $query, '_site_transient_update_plugins' ) ) {
+					++$this->attempts;
+					$stored = $GLOBALS['_bricks_mcp_test_options']['_site_transient_update_plugins'];
+					$stored->response['other/other.php']->new_version = '1.0.' . $this->attempts;
+					$this->offer_remained = isset( $stored->response['bricks-mcp/bricks-mcp.php'] );
+
+					return 0;
+				}
+
+				return parent::query( $query );
+			}
+		};
+		$GLOBALS['wpdb'] = $races;
+
+		try {
+			UpdateChecker::forget_update_offer();
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+			wp_using_ext_object_cache( $using_cache );
+		}
+
+		$this->assertSame( 3, $races->attempts );
+		$this->assertTrue( $races->offer_remained );
+		$this->assertFalse( get_option( '_site_transient_update_plugins', false ) );
+	}
+
 	/**
 	 * Test: a persistent object cache cannot compare and swap, so an offer for
 	 * this plugin clears the whole update list. Other plugins stay when this
