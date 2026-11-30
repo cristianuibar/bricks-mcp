@@ -343,6 +343,23 @@ final class CssGuardTest extends TestCase {
 		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $styled->get_error_data() );
 	}
 
+	public function test_allows_oversized_unstyled_text_with_a_hyphenated_link_attribute(): void {
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
+		$prose   = 'Read <a aria-label="Search q=">results</a>. ' . str_repeat( 'x', 1048576 ) . ' Style guide';
+
+		self::assertSame( 'executed', $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $prose ] ] ) );
+		self::assertSame( 'executed', $this->ability->execute( [ 'content' => $prose ] ) );
+
+		$link = $this->ability->execute( [ 'content' => '<a aria-label="Search q=" style="behavior: url(example.htc)">x</a>' ] );
+		self::assertInstanceOf( WP_Error::class, $link );
+		self::assertSame( [ 'status' => 400, 'path' => 'content.styleAttribute.0', 'pattern' => 'behaviour' ], $link->get_error_data() );
+
+		$named = '<p data-' . str_repeat( 'a', 95 ) . '1= title=">" style="color: red">' . str_repeat( 'x', 1048576 );
+		$long  = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $named ] ] );
+		self::assertInstanceOf( WP_Error::class, $long );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $long->get_error_data() );
+	}
+
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {
 		$GLOBALS['_bricks_mcp_test_missing_classes'] = [ \DOMDocument::class ];
 

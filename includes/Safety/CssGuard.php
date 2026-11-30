@@ -134,7 +134,7 @@ final class CssGuard {
 			'>' => 0,
 			'=' => 2048,
 			'a' => 512,
-			'-' => 512 | 16384,
+			'-' => 512,
 			''  => 16384,
 		],
 		1024  => [
@@ -529,16 +529,33 @@ final class CssGuard {
 	 * @return bool True also when the regex fails.
 	 */
 	private function may_hold_style_markup( string $html ): bool {
-		$length = strlen( $html );
-		$states = 0;
-		$style  = -1;
-		$moves  = [];
-		$keys   = [];
+		$length      = strlen( $html );
+		$states      = 0;
+		$style       = -1;
+		$moves       = [];
+		$keys        = [];
+		$name_length = 0;
 		for ( $offset = 0; $offset < $length; ++$offset ) {
+			if ( ( $states & 512 ) && $name_length >= 100 ) {
+				$states |= 16384;
+			} elseif ( 0 === ( $states & 512 ) ) {
+				$name_length = 0;
+			}
+
 			$moves[ $states ]       ??= $this->tag_moves( $states );
 			[ $next, $keeps, $stops ] = $moves[ $states ];
 
-			$offset += null === $stops ? strspn( $html, $keeps, $offset ) : strcspn( $html, $stops, $offset );
+			$span = null === $stops ? strspn( $html, $keeps, $offset ) : strcspn( $html, $stops, $offset );
+			if ( ( $states & 512 ) && $span > 0 ) {
+				$name_length += $span;
+			}
+			$offset += $span;
+
+			if ( ( $states & 512 ) && $name_length >= 100 ) {
+				$states                  |= 16384;
+				$moves[ $states ]       ??= $this->tag_moves( $states );
+				[ $next, $keeps, $stops ] = $moves[ $states ];
+			}
 
 			if ( 0 !== $states && $style <= $offset ) {
 				return true;
@@ -552,8 +569,10 @@ final class CssGuard {
 					$keys += array_fill_keys( str_split( $chars ), $key );
 				}
 			}
-			$char   = $html[ $offset ];
-			$states = $next[ $keys[ $char ] ?? '' ];
+			$char     = $html[ $offset ];
+			$was_name = (bool) ( $states & 512 );
+			$states   = $next[ $keys[ $char ] ?? '' ];
+			$opened   = false;
 			if ( '<' === $char && 1 === strspn( $html, self::TAG_CHARS['a'], $offset + 1, 1 ) ) {
 				// The first style name from the tag start, kept while it is still ahead.
 				if ( $style < $offset ) {
@@ -566,6 +585,16 @@ final class CssGuard {
 				// After 100 name characters, libxml reads the rest of the name as an attribute.
 				$long    = strspn( $html, self::TAG_CHARS['a'] . self::TAG_CHARS['-'], $offset + 1, 101 ) > 100;
 				$states |= 1 | 128 | ( $long ? 512 | 16384 : 0 );
+				$opened  = true;
+			}
+			if ( $states & 512 ) {
+				if ( $was_name ) {
+					++$name_length;
+				} elseif ( ! $opened ) {
+					$name_length = 1;
+				}
+			} else {
+				$name_length = 0;
 			}
 		}
 
