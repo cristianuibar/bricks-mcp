@@ -1142,8 +1142,11 @@ final class Content implements Module {
 			return new \WP_Error( 'bricks_mcp_seo_write_failed', __( 'The database did not delete the cleared Slim SEO record, so its fields are still stored. Re-read the SEO before retrying.', 'bricks-mcp' ), [ 'status' => 500 ] );
 		}
 
-		if ( 0 === $deleted && metadata_exists( 'post', $post_id, 'slim_seo' ) && '' !== get_post_meta( $post_id, 'slim_seo', true ) ) {
-			return new \WP_Error( 'bricks_mcp_seo_changed', __( 'The Slim SEO record was saved again while it was being cleared, so the newer save was kept and nothing was cleared. Re-read the SEO before retrying.', 'bricks-mcp' ), [ 'status' => 409 ] );
+		if ( 0 === $deleted ) {
+			wp_cache_delete( $post_id, 'post_meta' );
+			if ( metadata_exists( 'post', $post_id, 'slim_seo' ) ) {
+				return new \WP_Error( 'bricks_mcp_seo_changed', __( 'The Slim SEO record was saved again while it was being cleared, so the newer save was kept and nothing was cleared. Re-read the SEO before retrying.', 'bricks-mcp' ), [ 'status' => 409 ] );
+			}
 		}
 
 		return true;

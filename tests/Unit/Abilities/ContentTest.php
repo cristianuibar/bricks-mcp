@@ -2013,6 +2013,7 @@ final class ContentTest extends TestCase {
 
 	/**
 	 * Clearing Slim SEO when the meta default is an empty array and no row exists succeeds on every retry.
+	 * A concurrent empty-string row the conditional delete misses is a conflict, and that row stays.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -2022,16 +2023,16 @@ final class ContentTest extends TestCase {
 	public function test_slim_seo_clear_succeeds_when_the_missing_row_defaults_to_an_empty_array(): void {
 		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
-		$insert                                  = false;
+		$plant                                   = null;
 		add_filter(
 			'default_post_metadata',
-			static function ( mixed $value, int $object_id, string $meta_key, bool $single ) use ( &$insert ): mixed {
+			static function ( mixed $value, int $object_id, string $meta_key, bool $single ) use ( &$plant ): mixed {
 				if ( 'slim_seo' !== $meta_key || ! $single ) {
 					return $value;
 				}
-				if ( $insert ) {
-					$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['slim_seo'] = [ 'noindex' => 1 ];
-					$insert = false;
+				if ( null !== $plant ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['slim_seo'] = $plant;
+					$plant = null;
 				}
 
 				return [];
@@ -2056,7 +2057,7 @@ final class ContentTest extends TestCase {
 
 		update_post_meta( self::POST_ID, '_edit_lock', '1' );
 		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$insert                                      = true;
+		$plant                                       = [ 'noindex' => 1 ];
 		$raced                                       = $this->call(
 			'bricks-mcp/update-seo',
 			[
@@ -2068,6 +2069,22 @@ final class ContentTest extends TestCase {
 		$this->assertInstanceOf( \WP_Error::class, $raced );
 		$this->assertSame( 'bricks_mcp_seo_changed', $raced->get_error_code() );
 		$this->assertSame( [ 'noindex' => 1 ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
+
+		unset( $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['slim_seo'] );
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$plant                                       = '';
+		$empty                                       = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'noindex' => false ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $empty );
+		$this->assertSame( 'bricks_mcp_seo_changed', $empty->get_error_code() );
+		$this->assertSame( '', get_post_meta( self::POST_ID, 'slim_seo', true ) );
+		$this->assertTrue( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
 	}
 
 	/**
