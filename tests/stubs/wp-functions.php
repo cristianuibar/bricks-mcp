@@ -206,6 +206,12 @@ if ( ! function_exists( 'wp_cache_set' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_cache_set_posts_last_changed' ) ) {
+	function wp_cache_set_posts_last_changed(): void {
+		wp_cache_set( 'last_changed', microtime(), 'posts' );
+	}
+}
+
 if ( ! function_exists( 'wp_cache_delete' ) ) {
 	function wp_cache_delete( int|string $key, string $group = '' ): bool {
 		$full_key = $group . ':' . $key;

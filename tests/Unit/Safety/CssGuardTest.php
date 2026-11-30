@@ -293,7 +293,7 @@ final class CssGuardTest extends TestCase {
 		$limit    = ini_get( 'memory_limit' );
 		self::assertNotFalse( ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + 2097152 ) ) );
 		try {
-			foreach ( [ 'title', 'description', 'ogTitle', 'ogDescription', 'twitterTitle', 'twitterDescription', 'focusKeyword' ] as $field ) {
+			foreach ( [ 'title', 'description', 'ogTitle', 'ogDescription' ] as $field ) {
 				foreach ( [ 'array' => [ $field => $html ], 'object' => (object) [ $field => $html ] ] as $shape => $seo ) {
 					$result                      = $ability->execute( [ 'postId' => 42, 'seo' => $seo ] );
 					$results[ "$shape $field" ]  = $result instanceof WP_Error ? $result->get_error_data() : $result;
@@ -341,6 +341,23 @@ final class CssGuardTest extends TestCase {
 		$styled = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $prose . ' <p title=">" style="color: red">x</p>' ] ] );
 		self::assertInstanceOf( WP_Error::class, $styled );
 		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $styled->get_error_data() );
+	}
+
+	public function test_allows_oversized_unstyled_text_with_a_hyphenated_link_attribute(): void {
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', [ 'input_schema' => self::SEO_SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
+		$prose   = 'Read <a aria-label="Search q=">results</a>. ' . str_repeat( 'x', 1048576 ) . ' Style guide';
+
+		self::assertSame( 'executed', $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $prose ] ] ) );
+		self::assertSame( 'executed', $this->ability->execute( [ 'content' => $prose ] ) );
+
+		$link = $this->ability->execute( [ 'content' => '<a aria-label="Search q=" style="behavior: url(example.htc)">x</a>' ] );
+		self::assertInstanceOf( WP_Error::class, $link );
+		self::assertSame( [ 'status' => 400, 'path' => 'content.styleAttribute.0', 'pattern' => 'behaviour' ], $link->get_error_data() );
+
+		$named = '<p data-' . str_repeat( 'a', 95 ) . '1= title=">" style="color: red">' . str_repeat( 'x', 1048576 );
+		$long  = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => $named ] ] );
+		self::assertInstanceOf( WP_Error::class, $long );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $long->get_error_data() );
 	}
 
 	public function test_blocks_html_with_styles_when_the_dom_extension_is_missing(): void {
@@ -431,11 +448,11 @@ final class CssGuardTest extends TestCase {
 		self::assertSame( 'executed', $ability->execute( [ 'postId' => 42, 'seo' => &$holder->seo ] ) );
 		self::assertEquals( (object) [ 'title' => 'Short title' ], $holder->seo );
 
-		$seo    = (object) [ 'title' => 'Short title', 'canonical' => $styled ];
+		$seo    = (object) [ 'title' => 'Short title', 'ogImage' => $styled ];
 		$result = $ability->execute( [ 'postId' => 42, 'seo' => &$seo ] );
 		self::assertInstanceOf( WP_Error::class, $result );
-		self::assertSame( [ 'status' => 400, 'path' => 'seo.canonical.styleAttribute.0', 'pattern' => 'behaviour' ], $result->get_error_data() );
-		self::assertEquals( (object) [ 'title' => 'Short title', 'canonical' => $styled ], $seo );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.ogImage.styleAttribute.0', 'pattern' => 'behaviour' ], $result->get_error_data() );
+		self::assertEquals( (object) [ 'title' => 'Short title', 'ogImage' => $styled ], $seo );
 	}
 
 	public function test_blocks_style_markup_outside_the_seo_text_fields(): void {
@@ -444,20 +461,20 @@ final class CssGuardTest extends TestCase {
 		$elements = make_safety_ability( 'bricks/set-page-elements', [ 'input_schema' => self::SCHEMA, 'execute_callback' => static fn() => 'executed' ] );
 		$behavior = '<span style="behavior: url(example.htc)">Short title</span>';
 		$cases    = [
-			'canonical behavior'   => [ $seo, [ 'postId' => 42, 'seo' => [ 'canonical' => $behavior ] ] ],
-			'canonical expression' => [ $seo, [ 'postId' => 42, 'seo' => [ 'title' => 'Short title', 'canonical' => '<span style="color: expression(1)">x</span>' ] ] ],
-			'page settings'        => [ $settings, [ 'postId' => 42, 'settings' => [ 'documentTitle' => $behavior ] ] ],
-			'page settings seo'    => [ $settings, [ 'postId' => 42, 'seo' => [ 'title' => $behavior ] ] ],
-			'page elements'        => [ $elements, [ 'postId' => 42, 'elements' => [ [ 'id' => 'a', 'settings' => [ 'text' => $behavior ] ] ] ] ],
+			'ogImage behavior'   => [ $seo, [ 'postId' => 42, 'seo' => [ 'ogImage' => $behavior ] ] ],
+			'ogImage expression' => [ $seo, [ 'postId' => 42, 'seo' => [ 'title' => 'Short title', 'ogImage' => '<span style="color: expression(1)">x</span>' ] ] ],
+			'page settings'      => [ $settings, [ 'postId' => 42, 'settings' => [ 'documentTitle' => $behavior ] ] ],
+			'page settings seo'  => [ $settings, [ 'postId' => 42, 'seo' => [ 'title' => $behavior ] ] ],
+			'page elements'      => [ $elements, [ 'postId' => 42, 'elements' => [ [ 'id' => 'a', 'settings' => [ 'text' => $behavior ] ] ] ] ],
 		];
 
 		self::assertSame(
 			[
-				'canonical behavior'   => [ 'status' => 400, 'path' => 'seo.canonical.styleAttribute.0', 'pattern' => 'behaviour' ],
-				'canonical expression' => [ 'status' => 400, 'path' => 'seo.canonical.styleAttribute.0', 'pattern' => 'expression' ],
-				'page settings'        => [ 'status' => 400, 'path' => 'settings.documentTitle.styleAttribute.0', 'pattern' => 'behaviour' ],
-				'page settings seo'    => [ 'status' => 400, 'path' => 'seo.title.styleAttribute.0', 'pattern' => 'behaviour' ],
-				'page elements'        => [ 'status' => 400, 'path' => 'elements.0.settings.text.styleAttribute.0', 'pattern' => 'behaviour' ],
+				'ogImage behavior'   => [ 'status' => 400, 'path' => 'seo.ogImage.styleAttribute.0', 'pattern' => 'behaviour' ],
+				'ogImage expression' => [ 'status' => 400, 'path' => 'seo.ogImage.styleAttribute.0', 'pattern' => 'expression' ],
+				'page settings'      => [ 'status' => 400, 'path' => 'settings.documentTitle.styleAttribute.0', 'pattern' => 'behaviour' ],
+				'page settings seo'  => [ 'status' => 400, 'path' => 'seo.title.styleAttribute.0', 'pattern' => 'behaviour' ],
+				'page elements'      => [ 'status' => 400, 'path' => 'elements.0.settings.text.styleAttribute.0', 'pattern' => 'behaviour' ],
 			],
 			array_map(
 				static function ( array $case ): mixed {
@@ -469,9 +486,9 @@ final class CssGuardTest extends TestCase {
 		);
 
 		$GLOBALS['_bricks_mcp_test_missing_classes'] = [ \DOMDocument::class ];
-		$result = $seo->execute( [ 'postId' => 42, 'seo' => [ 'canonical' => '<span style="font-weight:bold">x</span>' ] ] );
+		$result = $seo->execute( [ 'postId' => 42, 'seo' => [ 'ogImage' => '<span style="font-weight:bold">x</span>' ] ] );
 		self::assertInstanceOf( WP_Error::class, $result );
-		self::assertSame( [ 'status' => 500, 'path' => 'seo.canonical', 'pattern' => 'html_parser' ], $result->get_error_data() );
+		self::assertSame( [ 'status' => 500, 'path' => 'seo.ogImage', 'pattern' => 'html_parser' ], $result->get_error_data() );
 	}
 
 	public function test_update_seo_receives_the_raw_title_and_stores_the_plain_text(): void {

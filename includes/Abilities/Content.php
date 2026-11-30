@@ -190,7 +190,7 @@ final class Content implements Module {
 	private function get_seo_definition(): array {
 		return [
 			'label'               => __( 'Get SEO', 'bricks-mcp' ),
-			'description'         => __( 'Read the SEO fields of a post or page from the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or from the Bricks page settings when none is active. When several SEO plugins are active, the first of Yoast SEO, Rank Math, SEOPress and Slim SEO is the source. Returns title, description, noindex, nofollow, canonical, Open Graph, Twitter and focus keyword fields the source supports, `source`, `supportedFields`, and an audit with title and description length warnings, `activeSeoPlugins` and `warnings`. With an SEO plugin active, `warnings` lists tags the page prints next to it: other active SEO plugins, Bricks SEO or Open Graph output that is still on, and the Bricks page settings (such as a stale metaRobots noindex) it prints. Use update-seo to change the fields.', 'bricks-mcp' ),
+			'description'         => __( 'Read the SEO fields of a post or page from the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or from the Bricks page settings when none is active. When several SEO plugins are active, the first of Yoast SEO, Rank Math, SEOPress and Slim SEO is the source. Returns title, description, noindex, nofollow, canonical, Open Graph, Twitter and focus keyword fields the source supports, `source`, `supportedFields`, and an audit with title and description length warnings, `activeSeoPlugins` and `warnings`. With an SEO plugin active, `warnings` lists other active SEO plugins, Bricks SEO or Open Graph output that is still on, and the Bricks page settings (such as a stale metaRobots noindex) that indicate possible output. Check the published page head before reporting a directive as live. Use update-seo to change the fields.', 'bricks-mcp' ),
 			'category'            => self::CATEGORY,
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -250,7 +250,7 @@ final class Content implements Module {
 
 		return [
 			'label'               => __( 'Update SEO', 'bricks-mcp' ),
-			'description'         => __( 'Write SEO fields of a post or page to the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or to the Bricks page settings when none is active. Send only the fields to change; an empty string clears a text or URL field, and a URL WordPress does not accept (such as a data: or javascript: URL) fails the request without changing any field. Fields the source cannot store are listed in `unsupported` and ignored. Returns the fields before and after, and the same `warnings` as get-seo. Run get-seo first to see which fields the source supports.', 'bricks-mcp' ),
+			'description'         => __( 'Write SEO fields of a post or page to the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or to the Bricks page settings when none is active. Send only the fields to change; an empty or whitespace-only string clears a text or URL field, and on a supported URL field, a URL WordPress does not accept (such as a data: or javascript: URL) fails the request and changes nothing. Fields the source cannot store are listed in `unsupported` and ignored. Returns the fields before and after, and the same `warnings` as get-seo. Run get-seo first to see which fields the source supports.', 'bricks-mcp' ),
 			'category'            => self::CATEGORY,
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -534,17 +534,19 @@ final class Content implements Module {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function update_seo( int $post_id, array $seo ): array|\WP_Error {
-		$source    = $this->detect_seo_source();
-		$requested = $this->sanitize_seo_fields( $seo );
+		$source      = $this->detect_seo_source();
+		$supported   = $this->supported_seo_fields( $source );
+		$known       = array_merge( self::SEO_TEXT_FIELDS, self::SEO_URL_FIELDS, self::SEO_ROBOTS_FIELDS );
+		$present     = array_values( array_intersect( array_keys( $seo ), $known ) );
+		$unsupported = array_values( array_diff( $present, $supported ) );
+		$requested   = $this->sanitize_seo_fields( array_intersect_key( $seo, array_flip( array_diff( $present, $unsupported ) ) ) );
 
 		if ( is_wp_error( $requested ) ) {
 			return $requested;
 		}
 
-		$supported   = $this->supported_seo_fields( $source );
-		$unsupported = array_values( array_diff( array_keys( $requested ), $supported ) );
-		$writable    = array_diff_key( $requested, array_flip( $unsupported ) );
-		$before      = $this->read_seo_fields( $post_id, $source );
+		$writable = $requested;
+		$before   = $this->read_seo_fields( $post_id, $source );
 
 		if ( array() !== $writable ) {
 			$written = $this->write_seo_fields( $post_id, $source, $writable );
@@ -592,7 +594,7 @@ final class Content implements Module {
 					return new \WP_Error(
 						'bricks_mcp_invalid_seo_url',
 						/* translators: %s: SEO field name */
-						sprintf( __( '%s is not a URL WordPress accepts, so no SEO field was changed. Send an http or https URL, or an empty string to clear the field.', 'bricks-mcp' ), $field ),
+						sprintf( __( '%s is not a URL WordPress accepts, so no SEO field was changed. Send an http or https URL, or an empty or whitespace-only string to clear the field.', 'bricks-mcp' ), $field ),
 						[ 'status' => 400 ]
 					);
 				}
@@ -654,8 +656,8 @@ final class Content implements Module {
 				'warning',
 				'multiple_seo_plugins',
 				/* translators: 1: active SEO plugins, 2: SEO plugin bricks-mcp uses */
-				sprintf( __( 'More than one SEO plugin is active (%1$s). bricks-mcp reads and writes %2$s only; the others still print their own tags.', 'bricks-mcp' ), implode( ', ', $names ), $source ),
-				sprintf( 'Ask the site owner to deactivate %s so the page prints one set of SEO tags.', implode( ', ', array_slice( $names, 1 ) ) )
+				sprintf( __( 'More than one SEO plugin is active (%1$s). bricks-mcp reads and writes %2$s only; the others may print their own tags.', 'bricks-mcp' ), implode( ', ', $names ), $source ),
+				sprintf( 'If the published page head carries more than one set of SEO tags, ask the site owner to deactivate %s.', implode( ', ', array_slice( $names, 1 ) ) )
 			);
 		}
 
@@ -673,8 +675,8 @@ final class Content implements Module {
 				'warning',
 				'bricks_' . $output['type'] . '_output',
 				/* translators: 1: SEO or Open Graph, 2: SEO plugin name */
-				sprintf( __( 'Bricks still prints its own %1$s tags next to %2$s, so the page can carry two sets.', 'bricks-mcp' ), $output['kind'], $source ),
-				sprintf( 'Ask the site owner to %1$s. bricks-mcp never changes global Bricks settings. A %2$s filter that turns the output off only answers on a page request, so this check reads the setting alone; confirm such a filter in the published page head.', $turn_off, $output['filter'] )
+				sprintf( __( 'Bricks settings allow its own %1$s tags next to %2$s, so the page may carry two sets. The published page head decides what is live.', 'bricks-mcp' ), $output['kind'], $source ),
+				sprintf( 'If the published page head shows these tags and no page relies on Bricks for a directive such as nosnippet, ask the site owner to %1$s. bricks-mcp never changes global Bricks settings. A %2$s filter that turns the output off only answers on a page request, so this check reads the setting alone; confirm such a filter in the published page head.', $turn_off, $output['filter'] )
 			);
 
 			$stale = $this->bricks_stale_seo_values( $page, $output['settings'] );
@@ -689,7 +691,7 @@ final class Content implements Module {
 			$blocking = array_values( array_filter( $robots, static fn( string $directive ): bool => in_array( strtolower( trim( $directive ) ), self::ROBOTS_BLOCKING_DIRECTIVES, true ) ) );
 			$kept     = array_values( array_diff( $robots, $blocking ) );
 			/* translators: 1: Bricks page setting keys, 2: SEO plugin name */
-			$message = sprintf( __( 'The Bricks page settings of this post still hold %1$s, which Bricks prints next to %2$s.', 'bricks-mcp' ), $keys, $source );
+			$message = sprintf( __( 'The Bricks page settings of this post still hold %1$s. These settings indicate possible output next to %2$s; the published page head decides what is live.', 'bricks-mcp' ), $keys, $source );
 			$fix     = sprintf( 'Clear %1$s with bricks/set-page-settings by sending each as null', $keys );
 
 			// Only noindex and none drop the page; nofollow alone keeps it indexed and stops crawlers following its links.
@@ -697,10 +699,10 @@ final class Content implements Module {
 
 			if ( array() !== $deindexing ) {
 				/* translators: %s: robots directives */
-				$message .= ' ' . sprintf( __( 'Its robots tag says %s whatever the SEO plugin says, so crawlers may drop the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
+				$message .= ' ' . sprintf( __( 'If that output is live, its robots tag says %s and crawlers may drop the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
 			} elseif ( array() !== $blocking ) {
 				/* translators: %s: robots directives */
-				$message .= ' ' . sprintf( __( 'Its robots tag says %s whatever the SEO plugin says, so crawlers may not follow the links on the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
+				$message .= ' ' . sprintf( __( 'If that output is live, its robots tag says %s and crawlers may not follow the links on the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
 			}
 
 			// Clearing the whole robots setting would also drop directives such as nosnippet that block nothing.
@@ -708,13 +710,22 @@ final class Content implements Module {
 				$clear = array_diff( array_keys( $stale ), [ self::BRICKS_ROBOTS_SETTING ] );
 				$fix   = sprintf( 'send %1$s as %2$s with bricks/set-page-settings, which drops %3$s and keeps the other robots directives', self::BRICKS_ROBOTS_SETTING, wp_json_encode( $kept ), implode( ', ', $blocking ) );
 				$fix   = array() === $clear ? ucfirst( $fix ) : sprintf( 'Clear %1$s by sending each as null and %2$s', implode( ', ', $clear ), $fix );
+			} elseif ( array() !== $robots && array() === $blocking ) {
+				$clear = array_diff( array_keys( $stale ), [ self::BRICKS_ROBOTS_SETTING ] );
+				$fix   = array() === $clear
+					? sprintf( 'Keep %1$s as %2$s', self::BRICKS_ROBOTS_SETTING, wp_json_encode( array_values( $robots ) ) )
+					: sprintf( 'Clear %1$s by sending each as null and keep %2$s as %3$s', implode( ', ', $clear ), self::BRICKS_ROBOTS_SETTING, wp_json_encode( array_values( $robots ) ) );
 			}
+
+			$fix = array() !== $robots && array() === $blocking
+				? sprintf( '%1$s. Suggest disabling Bricks SEO output (%2$s) only when another source already emits the directive; otherwise disabling it removes the stored directive from the page.', $fix, $switch )
+				: sprintf( '%1$s, or, if no page relies on Bricks for a directive such as nosnippet, ask the site owner to %2$s.', $fix, $turn_off );
 
 			$warnings[] = $this->seo_warning(
 				array() !== $blocking ? 'error' : 'warning',
 				'bricks_' . $output['type'] . '_stale_values',
 				$message,
-				sprintf( '%1$s, or ask the site owner to %2$s.', $fix, $turn_off )
+				$fix
 			) + [ 'staleValues' => $stale ];
 		}
 
@@ -771,6 +782,24 @@ final class Content implements Module {
 		}
 
 		return $stale;
+	}
+
+	/**
+	 * SEO fields the active source stores.
+	 *
+	 * @return string[]
+	 */
+	public function stored_seo_fields(): array {
+		return $this->supported_seo_fields( $this->detect_seo_source() );
+	}
+
+	/**
+	 * SEO text fields the active source stores.
+	 *
+	 * @return string[]
+	 */
+	public function stored_seo_text_fields(): array {
+		return array_values( array_intersect( self::SEO_TEXT_FIELDS, $this->stored_seo_fields() ) );
 	}
 
 	/**
@@ -954,7 +983,7 @@ final class Content implements Module {
 
 		if ( array() !== $ignored && $kept_on ) {
 			/* translators: %s: comma-separated SEO field names */
-			$messages[] = sprintf( __( 'Rank Math\'s use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
+			$messages[] = sprintf( __( 'Rank Math\'s use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
 		} elseif ( array() !== $ignored ) {
 			/* translators: %s: comma-separated SEO field names */
 			$messages[] = sprintf( __( 'The database did not switch off Rank Math\'s use-Facebook toggle, so Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
@@ -1113,9 +1142,11 @@ final class Content implements Module {
 			return array() === $failed ? true : $this->seo_write_failed( $failed );
 		}
 
-		// A stored empty string reads like a missing row, but the row would block a later unique insert.
-		if ( ( '' === $stored || false === $stored ) && ! metadata_exists( 'post', $post_id, 'slim_seo' ) ) {
-			return true;
+		if ( ! metadata_exists( 'post', $post_id, 'slim_seo' ) ) {
+			wp_cache_delete( $post_id, 'post_meta' );
+			if ( ! metadata_exists( 'post', $post_id, 'slim_seo' ) ) {
+				return true;
+			}
 		}
 
 		$deleted = $this->delete_post_meta_if_unchanged( $post_id, 'slim_seo', $stored );
@@ -1124,8 +1155,11 @@ final class Content implements Module {
 			return new \WP_Error( 'bricks_mcp_seo_write_failed', __( 'The database did not delete the cleared Slim SEO record, so its fields are still stored. Re-read the SEO before retrying.', 'bricks-mcp' ), [ 'status' => 500 ] );
 		}
 
-		if ( 0 === $deleted && '' !== get_post_meta( $post_id, 'slim_seo', true ) ) {
-			return new \WP_Error( 'bricks_mcp_seo_changed', __( 'The Slim SEO record was saved again while it was being cleared, so the newer save was kept and nothing was cleared. Re-read the SEO before retrying.', 'bricks-mcp' ), [ 'status' => 409 ] );
+		if ( 0 === $deleted ) {
+			wp_cache_delete( $post_id, 'post_meta' );
+			if ( metadata_exists( 'post', $post_id, 'slim_seo' ) ) {
+				return new \WP_Error( 'bricks_mcp_seo_changed', __( 'The Slim SEO record was saved again while it was being cleared, so the newer save was kept and nothing was cleared. Re-read the SEO before retrying.', 'bricks-mcp' ), [ 'status' => 409 ] );
+			}
 		}
 
 		return true;
@@ -1157,6 +1191,9 @@ final class Content implements Module {
 			)
 		);
 		wp_cache_delete( $post_id, 'post_meta' );
+		if ( $deleted > 0 ) {
+			wp_cache_set_posts_last_changed();
+		}
 
 		return false === $deleted ? false : (int) $deleted;
 	}

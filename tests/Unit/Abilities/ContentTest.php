@@ -297,19 +297,19 @@ final class ContentTest extends TestCase {
 			'Twitter title and toggle updates refused' => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_use_facebook', 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 			],
 			// Switching the toggle off here would make Rank Math show the stale "Old tweet" for a title the write refused.
 			'only the Twitter title update refused'    => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 			],
 			// A refused clear leaves "Old tweet" stored too, so it must keep the toggle on like a refused title.
 			'Twitter title clear refused'              => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 				'',
 			],
 		];
@@ -374,6 +374,55 @@ final class ContentTest extends TestCase {
 		$this->assertSame( $stored['rank_math_twitter_title'] ?? $title, get_post_meta( self::POST_ID, 'rank_math_twitter_title', true ) );
 		$this->assertSame( 'Tweet description', get_post_meta( self::POST_ID, 'rank_math_twitter_description', true ) );
 		$this->assertSame( 'on', get_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', true ) );
+	}
+
+	/**
+	 * When the Facebook title and the Twitter title both fail and the Twitter description saves, inheritance stays enabled and the error names that saved override.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_rank_math_kept_inheritance_names_the_saved_twitter_override(): void {
+		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', 'on' );
+		update_post_meta( self::POST_ID, 'rank_math_facebook_title', 'Old share' );
+		update_post_meta( self::POST_ID, 'rank_math_twitter_title', 'Old tweet' );
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			/**
+			 * @param string               $table        Table name.
+			 * @param array<string, mixed> $data         Column values.
+			 * @param array<string, mixed> $where        Where values.
+			 * @param string[]|string|null $format       Formats.
+			 * @param string[]|string|null $where_format Where formats.
+			 * @return int|false
+			 */
+			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
+				return in_array( $where['meta_key'], [ 'rank_math_facebook_title', 'rank_math_twitter_title' ], true ) ? false : parent::update( $table, $data, $where, $format, $where_format );
+			}
+		};
+
+		$result = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [
+					'ogTitle'            => 'New share',
+					'twitterTitle'       => 'New tweet',
+					'twitterDescription' => 'Tweet description',
+				],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'Old share', get_post_meta( self::POST_ID, 'rank_math_facebook_title', true ) );
+		$this->assertSame( 'Tweet description', get_post_meta( self::POST_ID, 'rank_math_twitter_description', true ) );
+		$this->assertSame( 'on', get_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', true ) );
+		$this->assertStringContainsString( 'inheritance stays enabled', $result->get_error_message() );
+		$this->assertStringContainsString( 'twitterDescription', $result->get_error_message() );
+		$this->assertStringNotContainsString( 'Facebook title', $result->get_error_message() );
+		$this->assertStringNotContainsString( 'does not show those stored values', $result->get_error_message() );
 	}
 
 	/**
@@ -926,11 +975,12 @@ final class ContentTest extends TestCase {
 		$this->assertStringStartsWith( 'Clear metaDescription by sending each as null and send metaRobots as ["nosnippet"] with bricks/set-page-settings, which drops noindex, none and keeps the other robots directives, ', $mixed['fix'] );
 		$this->assertStringStartsWith( 'Clear metaRobots with bricks/set-page-settings by sending each as null, ', $blocking_only['fix'] );
 		$this->assertSame( 'error', $upper['severity'] );
-		$this->assertStringContainsString( 'Its robots tag says NOINDEX whatever the SEO plugin says', $upper['message'] );
+		$this->assertStringContainsString( 'published page head decides what is live', $upper['message'] );
+		$this->assertStringContainsString( 'If that output is live, its robots tag says NOINDEX', $upper['message'] );
 		$this->assertStringStartsWith( 'Send metaRobots as ["nosnippet"] with bricks/set-page-settings, which drops NOINDEX and keeps the other robots directives, ', $upper['fix'] );
 		$this->assertStringContainsString( 'crawlers may drop the page', $mixed['message'] );
 		$this->assertSame( 'error', $nofollow['severity'] );
-		$this->assertSame( 'The Bricks page settings of this post still hold metaRobots, which Bricks prints next to SEOPress. Its robots tag says nofollow whatever the SEO plugin says, so crawlers may not follow the links on the page.', $nofollow['message'] );
+		$this->assertSame( 'The Bricks page settings of this post still hold metaRobots. These settings indicate possible output next to SEOPress; the published page head decides what is live. If that output is live, its robots tag says nofollow and crawlers may not follow the links on the page.', $nofollow['message'] );
 	}
 
 	/**
@@ -954,6 +1004,9 @@ final class ContentTest extends TestCase {
 
 		$this->assertSame( [ 'bricks_seo_output', 'bricks_seo_stale_values', 'bricks_opengraph_output' ], array_column( $read['audit']['warnings'], 'type' ) );
 		$this->assertSame( 'error', $read['audit']['warnings'][1]['severity'] );
+		$this->assertStringContainsString( 'published page head decides what is live', $read['audit']['warnings'][0]['message'] );
+		$this->assertStringContainsString( 'published page head decides what is live', $read['audit']['warnings'][1]['message'] );
+		$this->assertStringNotContainsString( 'whatever the SEO plugin says', $read['audit']['warnings'][1]['message'] );
 		$this->assertStringContainsString( 'bricks/frontend/disable_seo', $read['audit']['warnings'][0]['fix'] );
 	}
 
@@ -980,7 +1033,7 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'yoast', $read['source'] );
 		$this->assertSame( [ 'yoast', 'slimseo' ], $read['audit']['activeSeoPlugins'] );
 		$this->assertSame( [ 'multiple_seo_plugins' ], array_column( $read['audit']['warnings'], 'type' ) );
-		$this->assertSame( 'More than one SEO plugin is active (Yoast SEO, Slim SEO). bricks-mcp reads and writes Yoast SEO only; the others still print their own tags.', $read['audit']['warnings'][0]['message'] );
+		$this->assertSame( 'More than one SEO plugin is active (Yoast SEO, Slim SEO). bricks-mcp reads and writes Yoast SEO only; the others may print their own tags.', $read['audit']['warnings'][0]['message'] );
 	}
 
 	/**
@@ -1834,4 +1887,277 @@ final class ContentTest extends TestCase {
 
 		$this->assertSame( 'bricks_mcp_forbidden_builder', $allowed->get_error_code() );
 	}
+	/**
+	 * A whitespace-only image URL clears the stored Slim SEO image and leaves the title.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_whitespace_only_slim_seo_image_clears_the_stored_image(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta(
+			self::POST_ID,
+			'slim_seo',
+			[
+				'title'          => 'Roofing',
+				'facebook_image' => 'https://example.com/fb.jpg',
+			]
+		);
+
+		$result = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'ogImage' => ' ' ],
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( [ 'title' => 'Roofing' ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
+	}
+
+	/**
+	 * A Slim SEO delete that removes a row advances the posts cache generation, so a query cached on the old generation misses it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_slim_seo_delete_advances_the_posts_cache_generation(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta( self::POST_ID, 'slim_seo', [ 'title' => 'Roofing' ] );
+		wp_cache_set( 'last_changed', 'generation-1', 'posts' );
+		$posts_with_slim_seo = static function (): array {
+			$generation = (string) wp_cache_get( 'last_changed', 'posts' );
+			$found      = false;
+			$cached     = wp_cache_get( 'has_slim_seo:' . $generation, 'posts', false, $found );
+			if ( $found ) {
+				return $cached;
+			}
+
+			$ids = [];
+			foreach ( $GLOBALS['_bricks_mcp_test_post_meta'] as $post_id => $meta ) {
+				if ( array_key_exists( 'slim_seo', $meta ) ) {
+					$ids[] = (int) $post_id;
+				}
+			}
+			wp_cache_set( 'has_slim_seo:' . $generation, $ids, 'posts' );
+
+			return $ids;
+		};
+
+		$this->assertSame( [ self::POST_ID ], $posts_with_slim_seo() );
+
+		$wpdb            = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			/**
+			 * @param string $query Prepared query.
+			 * @return int
+			 */
+			public function query( string $query ): int|false {
+				return 0;
+			}
+		};
+		$unchanged = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => '' ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $unchanged );
+		$this->assertSame( 'bricks_mcp_seo_changed', $unchanged->get_error_code() );
+		$this->assertSame( 'generation-1', wp_cache_get( 'last_changed', 'posts' ) );
+
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			/**
+			 * @param string $query Prepared query.
+			 * @return false
+			 */
+			public function query( string $query ): int|false {
+				return false;
+			}
+		};
+		$denied = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => '' ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $denied );
+		$this->assertSame( 'bricks_mcp_seo_write_failed', $denied->get_error_code() );
+		$this->assertSame( 'generation-1', wp_cache_get( 'last_changed', 'posts' ) );
+		$this->assertSame( [ self::POST_ID ], $posts_with_slim_seo() );
+
+		$GLOBALS['wpdb'] = $wpdb;
+		$cleared         = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => '' ],
+			]
+		);
+
+		$this->assertIsArray( $cleared );
+		$this->assertNotSame( 'generation-1', wp_cache_get( 'last_changed', 'posts' ) );
+		$this->assertSame( [], $posts_with_slim_seo() );
+		$this->assertSame( [ self::POST_ID ], wp_cache_get( 'has_slim_seo:generation-1', 'posts' ) );
+		$this->assertFalse( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
+	}
+
+	/**
+	 * Clearing Slim SEO when the meta default is an empty array and no row exists succeeds on every retry.
+	 * A concurrent empty-string row the conditional delete misses is a conflict, and that row stays.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_slim_seo_clear_succeeds_when_the_missing_row_defaults_to_an_empty_array(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$plant                                   = null;
+		add_filter(
+			'default_post_metadata',
+			static function ( mixed $value, int $object_id, string $meta_key, bool $single ) use ( &$plant ): mixed {
+				if ( 'slim_seo' !== $meta_key || ! $single ) {
+					return $value;
+				}
+				if ( null !== $plant ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['slim_seo'] = $plant;
+					$plant = null;
+				}
+
+				return [];
+			},
+			10,
+			4
+		);
+
+		foreach ( [ 1, 2 ] as $try ) {
+			$result = $this->call(
+				'bricks-mcp/update-seo',
+				[
+					'postId' => self::POST_ID,
+					'seo'    => [ 'noindex' => false ],
+				]
+			);
+
+			$this->assertIsArray( $result, (string) $try );
+		}
+
+		$this->assertFalse( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
+
+		update_post_meta( self::POST_ID, '_edit_lock', '1' );
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$plant                                       = [ 'noindex' => 1 ];
+		$raced                                       = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'noindex' => false ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $raced );
+		$this->assertSame( 'bricks_mcp_seo_changed', $raced->get_error_code() );
+		$this->assertSame( [ 'noindex' => 1 ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
+
+		unset( $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['slim_seo'] );
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$plant                                       = '';
+		$empty                                       = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'noindex' => false ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $empty );
+		$this->assertSame( 'bricks_mcp_seo_changed', $empty->get_error_code() );
+		$this->assertSame( '', get_post_meta( self::POST_ID, 'slim_seo', true ) );
+		$this->assertTrue( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
+	}
+
+	/**
+	 * A second audit keeps a nosnippet that blocks nothing, and suggests disabling Bricks SEO only when another source already emits it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_stale_nosnippet_only_is_kept(): void {
+		eval( 'function seopress_init() {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin function in this separate test process only.
+		update_option( 'bricks_global_settings', [ 'disableOpenGraph' => true ] );
+		update_post_meta( self::POST_ID, '_bricks_page_settings', [ 'metaRobots' => [ 'nosnippet' ] ] );
+
+		$stale = $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'][1];
+
+		$this->assertSame( 'bricks_seo_stale_values', $stale['type'] );
+		$this->assertSame( 'warning', $stale['severity'] );
+		$this->assertStringStartsWith( 'Keep metaRobots as ["nosnippet"]', $stale['fix'] );
+		$this->assertStringContainsString( 'disableSeo', $stale['fix'] );
+		$this->assertStringNotContainsString( 'null', $stale['fix'] );
+	}
+
+	/**
+	 * An unsupported Twitter title that a later sanitizer turns into a style does not block a Slim SEO description.
+	 * Oversized styled HTML in Bricks' unsupported canonical field does not block a valid title.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_unsupported_twitter_title_does_not_block_a_slim_seo_description(): void {
+		$this->fake_bricks_page_settings();
+		$canonical = '<p style="color: red">' . str_repeat( 'x', 1048577 ) . '</p>';
+		$bricks    = [
+			'postId' => self::POST_ID,
+			'seo'    => [
+				'title'     => 'A roof that lasts',
+				'canonical' => $canonical,
+			],
+		];
+
+		$this->assertTrue( ( new \BricksMCP\Safety\CssGuard() )->check( true, $bricks, 'bricks-mcp/update-seo' ) );
+
+		$bricks_result = $this->call( 'bricks-mcp/update-seo', $bricks );
+
+		$this->assertIsArray( $bricks_result );
+		$this->assertSame( 'bricks', $bricks_result['source'] );
+		$this->assertSame( [ 'canonical' ], $bricks_result['unsupported'] );
+		$this->assertSame( [ 'title' ], $bricks_result['updated'] );
+		$this->assertSame( 'A roof that lasts', get_post_meta( self::POST_ID, '_bricks_page_settings', true )['documentTitle'] );
+
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_text_field', static fn( string $text ): string => html_entity_decode( $text, ENT_QUOTES | ENT_HTML5 ) );
+		$input = [
+			'postId' => self::POST_ID,
+			'seo'    => [
+				'twitterTitle' => '&lt;span style=&quot;color:red&quot;&gt;T&lt;/span&gt;',
+				'description'  => 'A roof that lasts',
+			],
+		];
+
+		$this->assertSame( true, ( new \BricksMCP\Safety\CssGuard() )->check( true, $input, 'bricks-mcp/update-seo' ) );
+
+		$result = $this->call( 'bricks-mcp/update-seo', $input );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( [ 'twitterTitle' ], $result['unsupported'] );
+		$this->assertSame( [ 'description' ], $result['updated'] );
+		$this->assertSame( [ 'description' => 'A roof that lasts' ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
+	}
+
 }
