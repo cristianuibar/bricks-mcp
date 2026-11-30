@@ -45,6 +45,31 @@ namespace {
 			return (int) ( $GLOBALS['_bricks_mcp_test_max_upload_size'] ?? 10485760 );
 		}
 	}
+
+	if ( ! function_exists( 'add_option' ) ) {
+		/**
+		 * Insert an option once. An existing name is left unchanged, as in WordPress.
+		 *
+		 * @param string $option     Option name.
+		 * @param mixed  $value      Option value.
+		 * @param mixed  $deprecated Unused.
+		 * @param mixed  $autoload   Autoload setting.
+		 * @return bool
+		 */
+		function add_option( string $option, mixed $value = '', mixed $deprecated = '', mixed $autoload = 'yes' ): bool {
+			unset( $deprecated, $autoload );
+			if ( ! is_array( $GLOBALS['_bricks_mcp_test_options'] ?? null ) ) {
+				$GLOBALS['_bricks_mcp_test_options'] = [];
+			}
+			if ( array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+				return false;
+			}
+
+			$GLOBALS['_bricks_mcp_test_options'][ $option ] = $value;
+
+			return true;
+		}
+	}
 }
 
 namespace BricksMCP\Abilities {
