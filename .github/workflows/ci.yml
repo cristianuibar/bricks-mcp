@@ -77,4 +77,4 @@ jobs:
         run: npx wp-env start
 
       - name: Run integration tests
-        run: npm run test:integration
+        run: npx wp-env run tests-cli bash -c 'cd /var/www/html/wp-content/plugins/bricks-mcp && BRICKS_MCP_REQUIRE_MCP_ADAPTER=1 php vendor/bin/phpunit'

@@ -86,15 +86,15 @@ Input: `postId`, `mode` (`bricks` or `wordpress`). Bricks renders a post only wh
 
 ### bricks-mcp/move-element
 
-Input: `postId`, `elementId`, `parentId` (`0` for the root), optional zero-based `position` (omit to append). Moves an element with its whole subtree, which `bricks/update-element` cannot do. It goes through the Bricks save pipeline, so use `bricks/restore-revision` to undo. Get ids from `bricks/get-page-elements`. Check the result with `bricks-mcp/diagnose-page`.
+Input: `postId`, `elementId`, `parentId` (`0` for the root), optional zero-based `position` (omit to append). Moves an element with its whole subtree, which `bricks/update-element` cannot do. It goes through the Bricks save pipeline, so use `bricks/restore-revision` to undo. Get ids from `bricks/get-page-elements`. When `bricks-mcp/diagnose-page` is enabled, check the result with it.
 
 ### bricks-mcp/build-section (prompt)
 
-Arguments: `page_id`, `description` (what the section should contain), optional `position` (an insertion hint such as "after the hero"; defaults to the end of the page). Returns instructions that start with `bricks/get-design-context`, find the insertion point with `bricks/get-page-elements`, build a section, container and content elements with `bricks/add-element` using existing global classes and variables (no raw HTML), add breakpoint overrides from `bricks/list-breakpoints`, fix the position with `bricks-mcp/move-element` and check the result with `bricks-mcp/diagnose-page`. The prompt itself changes nothing.
+Arguments: `page_id`, `description` (what the section should contain), optional `position` (an insertion hint such as "after the hero"; defaults to the end of the page). Returns instructions that start with `bricks/get-design-context`, find the insertion point with `bricks/get-page-elements`, and confirm that position can be honored before any element is created. It then builds a section, container and content elements with `bricks/add-element` using existing global classes and variables (no raw HTML). Breakpoint overrides from `bricks/list-breakpoints`, a move with `bricks-mcp/move-element`, and a check with `bricks-mcp/diagnose-page` are included only when that ability is available. If `bricks/get-design-context`, `bricks/get-page-elements` or `bricks/add-element` is not available, the prompt names the missing prerequisite and says to write nothing. The prompt itself changes nothing.
 
 ### bricks-mcp/restyle-page (prompt)
 
-Arguments: `page_id`, `style_changes` (the change in plain language). Returns instructions that read the page with `bricks/get-page-elements`, load `bricks/get-design-context` and `bricks/list-breakpoints`, map the change onto existing classes, variables and breakpoint-suffixed Bricks settings, apply it with `bricks/batch-update-elements` or `bricks/update-element`, run `bricks-mcp/diagnose-page` and report a before/after summary per element. It changes a global class with `bricks/update-global-class` only when the user asks for a site-wide change. The prompt itself changes nothing.
+Arguments: `page_id`, `style_changes` (the change in plain language). Returns instructions that read the page with `bricks/get-page-elements`, load `bricks/get-design-context` and `bricks/list-breakpoints`, map the change onto existing classes, variables and breakpoint-suffixed Bricks settings, and apply it with `bricks/batch-update-elements` or `bricks/update-element`. A global-class edit with `bricks/update-global-class` is included only when that ability is available, and only for a site-wide change. `bricks-mcp/diagnose-page` is included only when that ability is available. The prompt then asks for a before/after summary per element. If a required ability is not available, the prompt names it and says to write nothing. The prompt itself changes nothing.
 
 ### bricks-mcp/resolve-templates
 
@@ -134,4 +134,4 @@ Create takes `name`; delete takes `categoryId` and moves its classes to Uncatego
 - Custom scripts (`customScriptsHeader`, `customScriptsBodyHeader`, `customScriptsBodyFooter`) need the `<script>` tags in the value and the `unfiltered_html` capability to write.
 - Prefer native settings (`_padding`, `_typography`, `_background`) over `_cssCustom`; use global classes and theme styles for anything repeated across pages.
 - Deprecated `_animation`, `_animationDuration` and `_animationDelay` keys must not be used; animations live in `_interactions`.
-- After a structural change run `bricks-mcp/diagnose-page`, then read the page back with `bricks/get-page-elements` and `responseFormat: "summary"`.
+- After a structural change, when `bricks-mcp/diagnose-page` is enabled, run it, then read the page back with `bricks/get-page-elements` and `responseFormat: "summary"`.

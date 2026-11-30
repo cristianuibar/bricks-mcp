@@ -74,6 +74,45 @@ final class WorkflowsTest extends TestCase {
 		);
 
 		( new Registrar() )->register_abilities();
+		$this->register_bricks_abilities();
+	}
+
+	/**
+	 * Register the Bricks abilities a prompt may name, exposed the way the MCP Adapter lists them.
+	 *
+	 * @return void
+	 */
+	private function register_bricks_abilities(): void {
+		foreach ( self::BRICKS_ABILITIES as $name ) {
+			wp_register_ability(
+				$name,
+				[
+					'label'               => $name,
+					'execute_callback'    => static fn() => null,
+					'permission_callback' => static fn() => true,
+					'meta'                => [
+						'public' => true,
+					],
+				]
+			);
+		}
+	}
+
+	/**
+	 * Assert that both snippets occur and the first one is earlier.
+	 *
+	 * @param string $text    Prompt text.
+	 * @param string $earlier Snippet that must come first.
+	 * @param string $later   Snippet that must come after it.
+	 * @return void
+	 */
+	private function assert_appears_before( string $text, string $earlier, string $later ): void {
+		$earlier_at = strpos( $text, $earlier );
+		$later_at   = strpos( $text, $later );
+
+		$this->assertNotFalse( $earlier_at, $earlier );
+		$this->assertNotFalse( $later_at, $later );
+		$this->assertLessThan( $later_at, $earlier_at );
 	}
 
 	/**
@@ -145,8 +184,9 @@ final class WorkflowsTest extends TestCase {
 		$this->assertStringContainsString( 'Section content: Three pricing cards with a highlighted middle plan', $text );
 		$this->assertStringContainsString( 'Position: after the hero.', $text );
 		$this->assertStringContainsString( 'No raw HTML', $text );
-		$this->assertLessThan( strpos( $text, 'bricks/add-element' ), strpos( $text, 'bricks/get-design-context' ) );
-		$this->assertLessThan( strpos( $text, 'bricks/get-page-elements' ), strpos( $text, 'bricks/get-design-context' ) );
+		$this->assert_appears_before( $text, 'bricks/get-design-context', 'bricks/add-element' );
+		$this->assert_appears_before( $text, 'bricks/get-design-context', 'bricks/get-page-elements' );
+		$this->assert_appears_before( $text, 'Before you create any elements', 'bricks/add-element' );
 	}
 
 	public function test_build_section_appends_to_the_page_without_a_position(): void {
@@ -180,7 +220,7 @@ final class WorkflowsTest extends TestCase {
 		$this->assertStringContainsString( 'bricks/get-design-context', $text );
 		$this->assertStringContainsString( 'bricks/list-breakpoints', $text );
 		$this->assertStringContainsString( 'before/after summary', $text );
-		$this->assertLessThan( strpos( $text, 'bricks/batch-update-elements' ), strpos( $text, 'bricks/get-design-context' ) );
+		$this->assert_appears_before( $text, 'bricks/get-design-context', 'bricks/batch-update-elements' );
 	}
 
 	/**
@@ -273,16 +313,70 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	public function test_whitespace_only_requests_are_rejected_before_a_prompt_is_built(): void {
+		$blanks = [ '   ', " \n\t ", "\u{00A0}", "\u{2000}\u{200B}", "\u{3000}", "\u{00A0}\u{2003} \u{3000}" ];
+
+		foreach ( $blanks as $blank ) {
+			$cases = [
+				[ 'bricks-mcp/build-section', [ 'page_id' => '7', 'description' => $blank ], 'bricks_mcp_invalid_description' ],
+				[ 'bricks-mcp/restyle-page', [ 'page_id' => '7', 'style_changes' => $blank ], 'bricks_mcp_invalid_style_changes' ],
+			];
+
+			foreach ( $cases as [ $name, $arguments, $code ] ) {
+				$result = $this->run_prompt( $name, $arguments );
+
+				$this->assertInstanceOf( \WP_Error::class, $result, $name );
+				$this->assertSame( $code, $result->get_error_code(), $name );
+			}
+		}
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => 'A hero',
+					'position'    => "\u{00A0}\u{3000}",
+				]
+			)
+		);
+
+		$this->assertStringContainsString( 'Position: at the end of the page.', $text );
+	}
+
+	public function test_build_section_omits_move_element_when_that_ability_is_disabled(): void {
+		update_option( Options::OPTION, [ 'disabled_abilities' => [ 'bricks-mcp/move-element' ] ] );
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => 'A hero',
+					'position'    => 'after the hero',
+				]
+			)
+		);
+
+		$this->assertStringNotContainsString( 'bricks-mcp/move-element', $text );
+		$this->assertStringContainsString( 'Before you create any elements', $text );
+		$this->assertStringContainsString( 'If you cannot, stop and create nothing.', $text );
+		$this->assert_appears_before( $text, 'Before you create any elements', 'bricks/add-element' );
+	}
+
+	public function test_prompts_name_a_missing_bricks_ability_and_write_nothing(): void {
+		unset( $GLOBALS['_bricks_mcp_test_abilities']['bricks/get-design-context'] );
+
 		$cases = [
-			[ 'bricks-mcp/build-section', [ 'page_id' => '7', 'description' => '   ' ], 'bricks_mcp_invalid_description' ],
-			[ 'bricks-mcp/restyle-page', [ 'page_id' => '7', 'style_changes' => " \n\t " ], 'bricks_mcp_invalid_style_changes' ],
+			[ 'bricks-mcp/build-section', [ 'page_id' => '7', 'description' => 'A hero' ], 'Add a section element' ],
+			[ 'bricks-mcp/restyle-page', [ 'page_id' => '7', 'style_changes' => 'Darker headings' ], 'Apply the changes' ],
 		];
 
-		foreach ( $cases as [ $name, $arguments, $code ] ) {
-			$result = $this->run_prompt( $name, $arguments );
+		foreach ( $cases as [ $name, $arguments, $write ] ) {
+			$text = $this->text_of( $this->run_prompt( $name, $arguments ) );
 
-			$this->assertInstanceOf( \WP_Error::class, $result, $name );
-			$this->assertSame( $code, $result->get_error_code(), $name );
+			$this->assertStringContainsString( 'Do not write anything.', $text, $name );
+			$this->assertStringContainsString( 'bricks/get-design-context', $text, $name );
+			$this->assertStringNotContainsString( $write, $text, $name );
 		}
 	}
 

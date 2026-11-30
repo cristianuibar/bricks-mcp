@@ -51,6 +51,12 @@ final class WorkflowPromptsTest extends TestCase {
 	 */
 	protected function setUp(): void {
 		if ( ! function_exists( 'wp_get_ability' ) || ! class_exists( '\WP\MCP\Core\McpAdapter' ) ) {
+			$required = getenv( 'BRICKS_MCP_REQUIRE_MCP_ADAPTER' );
+
+			if ( is_string( $required ) && '' !== $required && '0' !== $required ) {
+				$this->fail( 'The MCP Adapter must be loaded for the CI integration run.' );
+			}
+
 			$this->markTestSkipped( 'Needs the Abilities API and the MCP Adapter (wp-env).' );
 		}
 
@@ -100,6 +106,69 @@ final class WorkflowPromptsTest extends TestCase {
 				'method'  => 'notifications/initialized',
 			]
 		);
+
+		$this->register_bricks_abilities();
+	}
+
+	/**
+	 * Register the Bricks abilities the prompts require. Bricks itself is not installed.
+	 *
+	 * @return void
+	 */
+	private function register_bricks_abilities(): void {
+		$registry = \WP_Abilities_Registry::get_instance();
+
+		if ( null === $registry ) {
+			return;
+		}
+
+		$names = [
+			'bricks/get-design-context',
+			'bricks/get-page-elements',
+			'bricks/add-element',
+			'bricks/list-breakpoints',
+			'bricks/create-global-class',
+			'bricks/update-element',
+			'bricks/batch-update-elements',
+			'bricks/update-global-class',
+		];
+
+		foreach ( $names as $name ) {
+			if ( null !== wp_get_ability( $name ) ) {
+				continue;
+			}
+
+			$registry->register(
+				$name,
+				[
+					'label'               => $name,
+					'description'         => $name,
+					'category'            => 'bricks-mcp-builder',
+					'execute_callback'    => static fn() => null,
+					'permission_callback' => static fn() => true,
+					'meta'                => [
+						'public' => true,
+					],
+				]
+			);
+		}
+	}
+
+	/**
+	 * Assert that both snippets occur and the first one is earlier.
+	 *
+	 * @param string $text    Prompt text.
+	 * @param string $earlier Snippet that must come first.
+	 * @param string $later   Snippet that must come after it.
+	 * @return void
+	 */
+	private function assert_appears_before( string $text, string $earlier, string $later ): void {
+		$earlier_at = strpos( $text, $earlier );
+		$later_at   = strpos( $text, $later );
+
+		$this->assertNotFalse( $earlier_at, $earlier );
+		$this->assertNotFalse( $later_at, $later );
+		$this->assertLessThan( $later_at, $earlier_at );
 	}
 
 	/**
@@ -243,7 +312,9 @@ final class WorkflowPromptsTest extends TestCase {
 		$this->assertStringContainsString( sprintf( 'Build a new section on Bricks page %d.', $this->page_id ), $text );
 		$this->assertStringContainsString( 'Section content: Three pricing cards with a highlighted middle plan', $text );
 		$this->assertStringContainsString( 'Position: after the hero.', $text );
-		$this->assertLessThan( strpos( $text, 'bricks/add-element' ), strpos( $text, 'bricks/get-design-context' ) );
+		$this->assertStringContainsString( 'No raw HTML', $text );
+		$this->assert_appears_before( $text, 'Before you create any elements', 'bricks/add-element' );
+		$this->assert_appears_before( $text, 'bricks/get-design-context', 'bricks/add-element' );
 	}
 
 	public function test_restyle_page_is_retrieved_by_its_listed_name_with_the_arguments_interpolated(): void {
