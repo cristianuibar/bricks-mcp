@@ -3,7 +3,7 @@ Contributors: cristianuibar, optiwebopz
 Tags: ai, bricks builder, mcp, abilities api, seo
 Requires at least: 7.1
 Tested up to: 7.1
-Stable tag: 2.0.2
+Stable tag: 2.0.3
 Requires PHP: 8.2
 Requires Plugins: mcp-adapter
 License: GPL-2.0-or-later
@@ -110,6 +110,24 @@ No. Uninstalling removes only this plugin's options and transients. It does not 
 1. The settings page under Bricks > Bricks MCP Extensions.
 
 == Changelog ==
+
+= 2.0.3 =
+No settings change and no action is needed after updating.
+
+New:
+* MCP prompts: `build-section` adds one section to a page with Bricks elements and the site's global classes and CSS variables, and no raw HTML. `restyle-page` maps a plain-language change onto those classes and variables and reports a before/after summary.
+
+Fixes:
+* CSS guard: a style a sanitize filter leaves in an SEO text field is refused, including a filter added after validation, so the styled text is not saved.
+* CSS guard: a quoted link followed by the word "Style", or an unstyled link with a hyphenated attribute, is no longer treated as style markup.
+* SEO update: a field the active plugin cannot store, such as a Slim SEO Twitter title or a Bricks canonical URL, no longer blocks the fields it can store.
+* Slim SEO: clearing a field succeeds only after a fresh read shows the row is gone. A row written meanwhile is kept and reported as changed, and deleting the row refreshes the posts cache so a query does not keep the old record.
+* Rank Math: when a Twitter title or description is not saved, including a clear, the use-Facebook toggle stays as stored, so Rank Math does not show a stale Twitter title. If inheritance stays on, the error names the overrides it ignores.
+* SEO audit: a second SEO plugin, and Bricks meta tags that are still enabled, are described as output that may print. Confirm them in the published page head. The warning no longer advises a change that would drop a live nosnippet.
+* Unsplash import: a retry no longer reports success with this import's photographer name beside another editor's credit URL.
+* Unsplash import: a retry reuses a replacement an editor made private, and looks again for another live copy of the same photo when the one it found was trashed or deleted.
+* Deactivation removes only this plugin's update offer, so other plugins' update notices stay.
+* The 1.x upgrade note names `mcp-adapter-discover-abilities` for `bricks/*` abilities. The adapter's tool list shows them only when they are enabled under Bricks > Settings > AI.
 
 = 2.0.2 =
 Maintenance release. No settings change and no action is needed after updating.
@@ -278,6 +296,9 @@ Fixes:
 * Unsplash API integration for image search.
 
 == Upgrade Notice ==
+
+= 2.0.3 =
+Adds the build-section and restyle-page prompts, and fixes the CSS guard, SEO writes and Unsplash imports. No action needed.
 
 = 2.0.2 =
 Maintenance release for 2.0.x: CSS guard and Unsplash import fixes. No action needed.
