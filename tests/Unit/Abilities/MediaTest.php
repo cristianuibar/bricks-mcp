@@ -1019,6 +1019,59 @@ final class MediaTest extends TestCase {
 		$this->assertArrayNotHasKey( '_unsplash_attribution_pending', $GLOBALS['_bricks_mcp_test_post_meta'][42] );
 	}
 
+	public function test_import_unsplash_named_repair_of_legacy_unnamed_credit_reports_meta_failure(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$stored_url                        = 'https://unsplash.com/@old?utm_source=bricks_mcp&utm_medium=referral';
+		$stored                            = (string) wp_json_encode(
+			[
+				'name' => '',
+				'url'  => $stored_url,
+			],
+			JSON_UNESCAPED_SLASHES
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id' => 'dup_99',
+				'_wp_attached_file'  => '2024/05/photo-1506744038136-46273834b3fb.jpg',
+				'_unsplash_credit'   => $stored,
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']            = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler']          = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat',
+						'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+					],
+				]
+			),
+		];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $result->get_error_code() );
+		$this->assertSame( [ 'status' => 500, 'attachmentId' => 42 ], $result->get_error_data() );
+		$this->assertSame( '', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
+		$this->assertSame( $stored, get_post_meta( 42, '_unsplash_credit', true ) );
+
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+		$retried = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertIsArray( $retried );
+		$this->assertSame( 'Pat', $retried['photographer'] );
+		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', $retried['photographerUrl'] );
+	}
+
 	/**
 	 * @return void
 	 */
