@@ -43,6 +43,10 @@ final class Media implements Module {
 
 	private const UNSPLASH_PHOTOGRAPHER_URL_META_KEY = '_unsplash_photographer_url';
 
+	// The photographer name and credit URL as one JSON row, which readers use first: a single row is written whole, so a
+	// credit is never one import's name beside another's URL. The separate rows above follow it for earlier releases.
+	private const UNSPLASH_CREDIT_META_KEY = '_unsplash_credit';
+
 	// Set after the photo ID on upload and removed once the attribution is saved, so a retry completes the attachment.
 	private const UNSPLASH_PENDING_META_KEY = '_unsplash_attribution_pending';
 
@@ -246,6 +250,11 @@ final class Media implements Module {
 
 		$api_key = $this->get_unsplash_api_key();
 		if ( '' === $api_key ) {
+			$stored_credit = null !== $existing_id ? $this->saved_unsplash_credit( $existing_id ) : null;
+			if ( null !== $existing_id && $pending && null !== $stored_credit && '' === $stored_credit['name'] && current_user_can( 'read_post', $existing_id ) ) {
+				return $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+			}
+
 			return $this->missing_unsplash_key_error();
 		}
 
@@ -255,16 +264,19 @@ final class Media implements Module {
 		if ( null !== $existing_id ) {
 			// The request may hold the attachment, its meta or its parent post from before the Unsplash request, such as
 			// the target post loaded by the permission check, so the checks below read them afresh.
-			clean_post_cache( $existing_id );
+			wp_cache_delete( $existing_id, 'posts' );
+			wp_cache_delete( $existing_id, 'post_meta' );
 			$existing_post = get_post( $existing_id );
 			if ( ! $existing_post || 'attachment' !== $existing_post->post_type || 'inherit' !== $existing_post->post_status ) {
 				// Its uploader deleted or trashed it during the request, so it is not returned. Another import may have
 				// uploaded the photo again meanwhile: that attachment is handled as if found before the request rather than
-				// duplicated, and without one this call imports anew.
+				// duplicated.
+				$original_id = $existing_id;
 				$skipped     = [ $existing_id ];
 				$existing_id = $this->find_existing_unsplash_attachment( $photo_id, $skipped );
 				while ( null !== $existing_id ) {
-					clean_post_cache( $existing_id );
+					wp_cache_delete( $existing_id, 'posts' );
+					wp_cache_delete( $existing_id, 'post_meta' );
 					$existing_post = get_post( $existing_id );
 					// An editor may make the replacement private after the lookup. It is still live, so it is not uploaded
 					// again; the checks below decide whether this caller may see it.
@@ -276,6 +288,15 @@ final class Media implements Module {
 					// again without it; without one this call imports anew.
 					$skipped[]   = $existing_id;
 					$existing_id = $this->find_existing_unsplash_attachment( $photo_id, $skipped );
+				}
+				if ( null === $existing_id ) {
+					wp_cache_delete( $original_id, 'posts' );
+					wp_cache_delete( $original_id, 'post_meta' );
+					$restored = get_post( $original_id );
+					if ( $restored && 'attachment' === $restored->post_type && in_array( $restored->post_status, [ 'inherit', 'private' ], true ) ) {
+						$existing_id   = $original_id;
+						$existing_post = $restored;
+					}
 				}
 				$pending  = false;
 				$replaced = null !== $existing_id;
@@ -291,7 +312,8 @@ final class Media implements Module {
 				$seen        = [ $existing_id => true ];
 				while ( $ancestor_id > 0 && ! isset( $seen[ $ancestor_id ] ) ) {
 					$seen[ $ancestor_id ] = true;
-					clean_post_cache( $ancestor_id );
+					wp_cache_delete( $ancestor_id, 'posts' );
+					wp_cache_delete( $ancestor_id, 'post_meta' );
 					$ancestor    = get_post( $ancestor_id );
 					$ancestor_id = $ancestor && 'attachment' === $ancestor->post_type && 'inherit' === $ancestor->post_status
 						? (int) ( $ancestor->post_parent ?? 0 )
@@ -307,15 +329,32 @@ final class Media implements Module {
 				}
 				// A repair that finished during the request saved the credit, so an Unsplash failure here no longer leaves
 				// the import unfinished and the attachment is returned with that credit.
-				$pending = $pending && '' === (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+				$saved_during = $this->saved_unsplash_credit( $existing_id );
+				$pending      = $pending && ( null === $saved_during || '' === $saved_during['name'] );
 			}
+		}
+
+		if ( null !== $existing_id && $pending && ! current_user_can( 'edit_post', $existing_id ) && ! current_user_can( 'read_post', $existing_id ) ) {
+			return $this->unsplash_import_incomplete_error();
 		}
 
 		if ( is_wp_error( $photo ) ) {
 			// A legacy attachment deduplicates: when Unsplash cannot credit it, it is returned as it is, unless an editor
 			// made it unreadable to this caller during the request, as the checks below refuse it after a successful one.
-			$reusable = null !== $existing_id && ! $pending
-				&& ( current_user_can( 'edit_post', $existing_id ) || current_user_can( 'read_post', $existing_id ) );
+			$stored_credit       = null !== $existing_id ? $this->saved_unsplash_credit( $existing_id ) : null;
+			$refresh_unavailable = in_array(
+				$photo->get_error_code(),
+				[
+					'bricks_mcp_unsplash_http_error',
+					'bricks_mcp_unsplash_api_error',
+					'bricks_mcp_unsplash_not_found',
+				],
+				true
+			);
+			$reusable            = null !== $existing_id
+				&& ( $pending
+					? $refresh_unavailable && null !== $stored_credit && '' === $stored_credit['name'] && current_user_can( 'read_post', $existing_id )
+					: current_user_can( 'edit_post', $existing_id ) || current_user_can( 'read_post', $existing_id ) );
 
 			return $reusable ? $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id ) : $photo;
 		}
@@ -329,17 +368,12 @@ final class Media implements Module {
 				: 'https://unsplash.com'
 		);
 
-		// Attribution is kept so a duplicate import can return it; the caption may be edited later.
-		$attribution = [
-			self::UNSPLASH_PHOTOGRAPHER_META_KEY     => $photographer,
-			self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY => $photographer_url,
-		];
-		if ( null !== $existing_id && '' === $photographer ) {
-			// A name saved by an earlier attempt, or by a repair that finished meanwhile, is kept rather than erased or
-			// replaced by a response without one. It is not written back, so a name another retry corrects after this
-			// read stays; the read only reports it to a user who cannot edit the attachment.
-			unset( $attribution[ self::UNSPLASH_PHOTOGRAPHER_META_KEY ] );
-			$photographer = (string) get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true );
+		$write_name  = '' !== $photographer;
+		$stored_url  = null !== $existing_id ? get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) : '';
+		$stored_name = null !== $existing_id ? get_post_meta( $existing_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true ) : '';
+		$combined    = null !== $existing_id ? get_post_meta( $existing_id, self::UNSPLASH_CREDIT_META_KEY, true ) : '';
+		if ( '' === $photographer && is_string( $stored_url ) && '' !== $stored_url && $stored_url === $photographer_url && is_string( $stored_name ) && ! ( is_string( $combined ) && '' !== $combined ) ) {
+			$photographer = $stored_name;
 		}
 
 		if ( null !== $existing_id ) {
@@ -365,9 +399,14 @@ final class Media implements Module {
 			// A user who can read but not edit an unfinished import gets it with the credit from Unsplash, which only an
 			// editor saves on it, rather than a second upload of the photo.
 			if ( ! current_user_can( 'edit_post', $existing_id ) ) {
+				wp_cache_delete( $existing_id, 'post_meta' );
+				$stored = $this->saved_unsplash_credit( $existing_id );
 				$reused = $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+				if ( is_wp_error( $reused ) || ( null !== $stored && '' !== $stored['name'] ) ) {
+					return $reused;
+				}
 
-				return is_wp_error( $reused ) ? $reused : array_merge(
+				return array_merge(
 					$reused,
 					[
 						'photographer'    => '' !== $photographer ? $photographer : null,
@@ -376,17 +415,31 @@ final class Media implements Module {
 				);
 			}
 
+			wp_cache_delete( $existing_id, 'post_meta' );
+			$stored_credit = $this->saved_unsplash_credit( $existing_id );
+			if ( null !== $stored_credit && '' !== $stored_credit['name'] ) {
+				delete_post_meta( $existing_id, self::UNSPLASH_PENDING_META_KEY );
+
+				return $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+			}
+
 			// The attachment may already be in use, so a failure here keeps it for the next retry. A legacy attachment is
 			// returned as it is, since its credit is only a backfill.
-			$recorded = $this->record_unsplash_attribution( $existing_id, $attribution );
+			$recorded = $this->record_unsplash_attribution( $existing_id, $photographer, $photographer_url, $write_name );
 			if ( is_wp_error( $recorded ) ) {
 				return $pending ? $recorded : $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 			}
 
 			// After a marked failure the earlier call reported an error, so this call is the one that completed the import.
 			$completed = $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
+			if ( is_wp_error( $completed ) || ! $pending ) {
+				return $completed;
+			}
+			$finished = $this->saved_unsplash_credit( $existing_id );
 
-			return is_wp_error( $completed ) || ! $pending ? $completed : array_merge( $completed, [ 'duplicate' => false ] );
+			return null !== $finished && '' !== $finished['name']
+				? array_merge( $completed, [ 'duplicate' => false ] )
+				: $completed;
 		}
 
 		$image_url = '';
@@ -466,9 +519,15 @@ final class Media implements Module {
 		// this attachment by its photo ID, without a credit URL, and completes it when the caller can edit it.
 		$this->write_unsplash_meta( $attachment_id, [ self::UNSPLASH_PENDING_META_KEY => '1' ] );
 
-		$recorded = $this->record_unsplash_attribution( $attachment_id, $attribution );
+		$recorded = $this->record_unsplash_attribution( $attachment_id, $photographer, $photographer_url );
 		if ( is_wp_error( $recorded ) ) {
 			return $recorded;
+		}
+
+		$saved_credit = $this->saved_unsplash_credit( $attachment_id );
+		if ( null !== $saved_credit ) {
+			$photographer     = $saved_credit['name'];
+			$photographer_url = $saved_credit['url'];
 		}
 
 		if ( $post_id > 0 ) {
@@ -1208,16 +1267,69 @@ final class Media implements Module {
 	}
 
 	/**
-	 * Save the photographer attribution of an attachment marked with its photo ID, then clear its pending mark.
+	 * Save the photographer attribution of an attachment marked with its photo ID.
 	 *
 	 * On failure the attachment stays, as it may already be in use, and a retry finds it by the photo ID.
 	 *
-	 * @param int                  $attachment_id Attachment ID.
-	 * @param array<string,string> $attribution   Attribution meta values by key.
+	 * @param int    $attachment_id    Attachment ID.
+	 * @param string $photographer     Photographer name, or an empty string.
+	 * @param string $photographer_url Photographer profile URL.
+	 * @param bool   $with_name        Whether the name is also written to its own row.
 	 * @return true|\WP_Error
 	 */
-	private function record_unsplash_attribution( int $attachment_id, array $attribution ): true|\WP_Error {
-		if ( ! $this->write_unsplash_meta( $attachment_id, $attribution ) ) {
+	private function record_unsplash_attribution( int $attachment_id, string $photographer, string $photographer_url, bool $with_name = true ): true|\WP_Error {
+		// The combined row is the credit, so a failed write leaves no part of it.
+		$credit = (string) wp_json_encode(
+			[
+				'name' => $photographer,
+				'url'  => $photographer_url,
+			],
+			JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+		);
+		$landed = false;
+		for ( $attempt = 0; $attempt < 2 && ! $landed; $attempt++ ) {
+			wp_cache_delete( $attachment_id, 'post_meta' );
+			$stored = $this->saved_unsplash_credit( $attachment_id );
+			if ( null !== $stored && '' !== $stored['name'] ) {
+				delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
+
+				return true;
+			}
+
+			$current     = get_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, true );
+			$decoded     = is_string( $current ) ? json_decode( $current, true ) : null;
+			$provisional = is_array( $decoded )
+				&& isset( $decoded['name'], $decoded['url'] )
+				&& is_string( $decoded['name'] )
+				&& '' === $decoded['name']
+				&& is_string( $decoded['url'] )
+				&& '' !== $decoded['url'];
+			if ( $provisional && '' === $photographer ) {
+				return true;
+			}
+
+			if ( $provisional && '' !== $photographer_url ) {
+				update_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, wp_slash( $credit ), $current );
+			} else {
+				add_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, wp_slash( $credit ), true );
+			}
+
+			wp_cache_delete( $attachment_id, 'post_meta' );
+			$landed = (string) get_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, true ) === $credit;
+		}
+
+		if ( ! $landed ) {
+			$stored = $this->saved_unsplash_credit( $attachment_id );
+			if ( null !== $stored && '' !== $stored['name'] ) {
+				delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
+
+				return true;
+			}
+
+			if ( null !== $stored && '' === $photographer ) {
+				return true;
+			}
+
 			return $this->unsplash_meta_error(
 				[
 					'status'       => 500,
@@ -1226,8 +1338,15 @@ final class Media implements Module {
 			);
 		}
 
-		// A mark left behind is ignored, since the credit URL saved last shows the attribution is complete.
-		delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
+		// The separate rows are read only by earlier releases, so a failure to save them does not fail the import. The
+		// URL goes last, as those releases take it to complete the credit.
+		$rows = $with_name ? [ self::UNSPLASH_PHOTOGRAPHER_META_KEY => $photographer ] : [];
+		$this->write_unsplash_meta( $attachment_id, $rows + [ self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY => $photographer_url ] );
+
+		// A mark left behind is ignored, since the saved credit shows the attribution is complete.
+		if ( '' !== $photographer ) {
+			delete_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY );
+		}
 
 		return true;
 	}
@@ -1269,16 +1388,44 @@ final class Media implements Module {
 	}
 
 	/**
+	 * The saved credit of an attachment: its combined row, or the separate rows of a release before that row.
+	 *
+	 * @param int $attachment_id Attachment ID.
+	 * @return array{name: string, url: string}|null Null when no credit is saved.
+	 */
+	private function saved_unsplash_credit( int $attachment_id ): ?array {
+		$stored = get_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, true );
+		$credit = is_string( $stored ) ? json_decode( $stored, true ) : null;
+		if ( is_array( $credit ) && isset( $credit['name'], $credit['url'] ) && is_string( $credit['name'] ) && is_string( $credit['url'] ) && '' !== $credit['url'] ) {
+			return [
+				'name' => $credit['name'],
+				'url'  => $credit['url'],
+			];
+		}
+
+		// Earlier releases saved the URL row last, so it completes their credit. This release writes that row only after
+		// the combined row, so without the combined row the separate rows are from an earlier release.
+		$url  = get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+		$name = get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true );
+
+		return is_string( $url ) && '' !== $url ? [
+			'name' => is_string( $name ) ? $name : '',
+			'url'  => $url,
+		] : null;
+	}
+
+	/**
 	 * Classify an attachment found by its Unsplash photo ID.
 	 *
 	 * @param int $attachment_id Attachment ID.
 	 * @return string 'credited', 'pending' for an unfinished import, or 'legacy' for an uncredited older import.
 	 */
 	private function unsplash_import_state( int $attachment_id ): string {
-		// The credit URL is saved last, so an attachment without it lacks its attribution. This import names its
+		// An attachment without a photographer name lacks its attribution. This import names its
 		// upload unsplash-<photoId>, which WordPress stores with the upload itself: such an upload is an unfinished
 		// import even if its pending mark failed. Releases before stored attribution kept the Unsplash file name.
-		if ( '' !== (string) get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) ) {
+		$credit = $this->saved_unsplash_credit( $attachment_id );
+		if ( ( null !== $credit && '' !== $credit['name'] ) || is_array( get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) ) ) {
 			return 'credited';
 		}
 
@@ -1336,14 +1483,9 @@ final class Media implements Module {
 
 		// Attachments imported before attribution meta existed have no stored URL, and a photo without a
 		// user name stores an empty one: report either as unknown (null).
-		$photographer     = null;
-		$photographer_url = get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
-		if ( is_string( $photographer_url ) && '' !== $photographer_url ) {
-			$name         = get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true );
-			$photographer = is_string( $name ) && '' !== $name ? $name : null;
-		} else {
-			$photographer_url = null;
-		}
+		$credit           = $this->saved_unsplash_credit( $attachment_id );
+		$photographer     = null !== $credit && '' !== $credit['name'] ? $credit['name'] : null;
+		$photographer_url = $credit['url'] ?? null;
 
 		return [
 			'attachmentId'    => $attachment_id,

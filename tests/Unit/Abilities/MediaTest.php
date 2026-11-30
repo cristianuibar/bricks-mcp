@@ -67,7 +67,9 @@ final class MediaTest extends TestCase {
 		$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = false;
 		$GLOBALS['_bricks_mcp_test_media_before_delete_attachment']  = null;
 		$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail']  = null;
+		$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']   = [];
 		$GLOBALS['_bricks_mcp_test_media_delete_post_meta_fail']     = false;
+		$GLOBALS['_bricks_mcp_test_posts_last_changed']              = 0;
 	}
 
 	/**
@@ -303,7 +305,7 @@ final class MediaTest extends TestCase {
 		unset( $GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] );
 
 		// An editor still gets the attachment as it is when its credit does not persist.
-		foreach ( [ [ '_unsplash_photographer' ], [ '_unsplash_photographer_url' ] ] as $failing_keys ) {
+		foreach ( [ [ '_unsplash_credit' ] ] as $failing_keys ) {
 			$label = implode( ',', $failing_keys );
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = $failing_keys;
 			$unsaved = $import();
@@ -413,7 +415,6 @@ final class MediaTest extends TestCase {
 		$this->assertInstanceOf( \WP_Error::class, $revoked );
 		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $revoked->get_error_code() );
 
-		// A photo whose user has no name keeps the name saved by the earlier attempt.
 		$body      = (string) wp_json_encode(
 			[
 				'id'   => 'dup_99',
@@ -423,7 +424,7 @@ final class MediaTest extends TestCase {
 		$completed = $import();
 		$this->assertIsArray( $completed );
 		$this->assertSame( 42, $completed['attachmentId'] );
-		$this->assertSame( 'Pat', $completed['photographer'] );
+		$this->assertNull( $completed['photographer'] );
 		$this->assertSame( 'Pat', get_post_meta( 42, '_unsplash_photographer', true ) );
 		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', get_post_meta( 42, '_unsplash_photographer_url', true ) );
 	}
@@ -649,6 +650,943 @@ final class MediaTest extends TestCase {
 		$this->assertTrue( $result['duplicate'] );
 		$this->assertSame( 'Pat', $result['photographer'] );
 		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', $result['photographerUrl'] );
+	}
+
+	/**
+	 * Races between a retry that completes an Unsplash attachment's credit and another editor's import of the photo:
+	 * when the other import runs, whether this retry's credit write fails, and the credit a later import returns.
+	 *
+	 * @return array<string, array{0: string, 1: bool, 2: string, 3: string}>
+	 */
+	public static function concurrent_credit_writes(): array {
+		$other = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+		$own   = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
+
+		return [
+			'other import during the request, write fails'      => [ 'during the request', true, 'Pat Lee', $other ],
+			'other import before the credit write, which fails' => [ 'before the credit write', true, 'Pat Lee', $other ],
+			'other import before the credit write, which keeps it' => [ 'before the credit write', false, 'Pat Lee', $other ],
+			'other import as the credit write fails'            => [ 'as the credit write fails', true, 'Pat Lee', $other ],
+			'other import after the credit write'               => [ 'before the separate rows', false, 'Pat', $own ],
+		];
+	}
+
+	/**
+	 * A retry and another editor's import of the photo, racing to save its credit, leave one import's whole credit,
+	 * never this retry's name beside the other's URL (#426), for an unfinished and a legacy import.
+	 *
+	 * @param string $when        When the other import runs, relative to this retry.
+	 * @param bool   $write_fails Whether this retry's credit write fails.
+	 * @param string $name        Photographer name a later import returns.
+	 * @param string $url         Photographer URL a later import returns.
+	 * @return void
+	 */
+	#[DataProvider( 'concurrent_credit_writes' )]
+	public function test_import_unsplash_concurrent_credit_writes_leave_a_whole_credit( string $when, bool $write_fails, string $name, string $url ): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		foreach ( [ 'unfinished' => [ '_unsplash_attribution_pending' => '1' ], 'legacy' => [ '_wp_attached_file' => '2024/05/photo-1506744038136-46273834b3fb.jpg' ] ] as $import => $meta ) {
+			bricks_mcp_test_add_post(
+				[
+					'ID'          => 42,
+					'post_type'   => 'attachment',
+					'post_status' => 'inherit',
+				],
+				[
+					'_unsplash_photo_id'     => 'dup_99',
+					'_unsplash_photographer' => 'Old Name',
+				] + $meta
+			);
+			$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+			$user                                        = [
+				'name'  => 'Pat',
+				'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+			];
+			$other_ran                                   = false;
+			// The other editor's import gets Pat Lee from Unsplash, and its own writes persist.
+			$other_import = static function () use ( &$user, &$other_ran ): void {
+				if ( $other_ran ) {
+					return;
+				}
+				$other_ran = true;
+				$own_user  = $user;
+				$fail      = $GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'];
+				$user      = [
+					'name'  => 'Pat Lee',
+					'links' => [ 'html' => 'https://unsplash.com/@patlee' ],
+				];
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+				wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = $fail;
+				$user = $own_user;
+			};
+			$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$user, $when, $other_import ): array {
+				$body = (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => $user,
+					]
+				);
+				if ( 'during the request' === $when ) {
+					$other_import();
+				}
+
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'content-type' => 'application/json' ],
+					'body'     => $body,
+				];
+			};
+			// This retry's credit write fails, in this release the combined row and in earlier ones the URL row saved last.
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']   = $write_fails ? [ '_unsplash_credit', '_unsplash_photographer_url' ] : false;
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta'] = match ( $when ) {
+				'before the credit write'  => [
+					'_unsplash_credit'       => $other_import,
+					'_unsplash_photographer' => $other_import,
+				],
+				'before the separate rows' => [ '_unsplash_photographer' => $other_import ],
+				default                    => [],
+			};
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = 'as the credit write fails' === $when ? $other_import : null;
+
+			$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+			$this->assertTrue( $other_ran, $import );
+			if ( $result instanceof \WP_Error ) {
+				// Only an unfinished import whose credit write failed reports it; it may then carry another's credit.
+				$this->assertTrue( 'unfinished' === $import && $write_fails, $import );
+				$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $result->get_error_code(), $import );
+			} else {
+				$this->assertSame( [ $name, $url ], [ $result['photographer'], $result['photographerUrl'] ], $import );
+			}
+
+			// A later import returns the saved credit as it is, whole.
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = false;
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']  = [];
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = null;
+			$GLOBALS['_bricks_mcp_test_media_http_handler']             = static fn(): array => [
+				'response' => [ 'code' => 503 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => 'unavailable',
+			];
+			$later = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+			$this->assertIsArray( $later, $import );
+			$this->assertTrue( $later['duplicate'], $import );
+			$this->assertSame( [ $name, $url ], [ $later['photographer'], $later['photographerUrl'] ], $import );
+		}
+	}
+
+	/**
+	 * A failed credit write leaves no name of its own behind, so a retry whose Unsplash response has no name does not
+	 * save that failed attempt's name with its URL (#426).
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_nameless_retry_does_not_save_a_failed_attempts_name(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']   = [ 42 ];
+		$user                                           = [
+			'name'  => 'Pat',
+			'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+		];
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$user ): array {
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => $user,
+					]
+				),
+			];
+		};
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+		$failed = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertInstanceOf( \WP_Error::class, $failed );
+		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $failed->get_error_code() );
+
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+		$user    = [ 'links' => [ 'html' => 'https://unsplash.com/@patlee' ] ];
+		$retried = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $retried );
+		$this->assertNull( $retried['photographer'] );
+		$this->assertSame( 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral', $retried['photographerUrl'] );
+	}
+
+	/**
+	 * A name saved before its URL, then a nameless retry for another profile, does not become that profile's credit.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_name_only_pending_row_is_not_paired_with_a_new_profile(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+				'_unsplash_photographer'        => 'Pat',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']   = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [ 'links' => [ 'html' => 'https://unsplash.com/@patlee' ] ],
+				]
+			),
+		];
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$profile = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertTrue( $result['duplicate'] );
+		$this->assertNull( $result['photographer'] );
+		$this->assertSame( $profile, $result['photographerUrl'] );
+		$this->assertSame( 'Pat', get_post_meta( 42, '_unsplash_photographer', true ) );
+		$this->assertSame( $profile, get_post_meta( 42, '_unsplash_photographer_url', true ) );
+		$this->assertSame(
+			[
+				'name' => '',
+				'url'  => $profile,
+			],
+			json_decode( (string) get_post_meta( 42, '_unsplash_credit', true ), true )
+		);
+		$this->assertSame( '1', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
+
+		$again = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertIsArray( $again );
+		$this->assertNull( $again['photographer'] );
+		$this->assertSame(
+			[
+				'name' => '',
+				'url'  => $profile,
+			],
+			json_decode( (string) get_post_meta( 42, '_unsplash_credit', true ), true )
+		);
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_import_unsplash_named_retry_replaces_nameless_credit_saved_first(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$pass                                         = 'named';
+		$nameless                                     = null;
+		$import                                       = static fn(): array|\WP_Error => wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( &$pass, &$nameless, $import ): array {
+			$user = [
+				'name'  => 'Pat',
+				'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+			];
+			if ( 'named' === $pass ) {
+				$pass     = 'nameless';
+				$nameless = $import();
+				$pass     = 'named-done';
+			} elseif ( 'nameless' === $pass ) {
+				$user = [ 'links' => [ 'html' => 'https://unsplash.com/@pat' ] ];
+			}
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => $user,
+					]
+				),
+			];
+		};
+
+		$result = $import();
+
+		$this->assertIsArray( $nameless );
+		$this->assertNull( $nameless['photographer'] );
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertSame( 'Pat', $result['photographer'] );
+		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', $result['photographerUrl'] );
+		$this->assertSame(
+			[
+				'name' => 'Pat',
+				'url'  => 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral',
+			],
+			json_decode( (string) get_post_meta( 42, '_unsplash_credit', true ), true )
+		);
+		$this->assertArrayNotHasKey( '_unsplash_attribution_pending', $GLOBALS['_bricks_mcp_test_post_meta'][42] );
+
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 503 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => 'unavailable',
+		];
+		$later = $import();
+		$this->assertIsArray( $later );
+		$this->assertTrue( $later['duplicate'] );
+		$this->assertSame( 'Pat', $later['photographer'] );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_import_unsplash_named_repair_of_provisional_credit_reports_meta_failure(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$stored_url                        = 'https://unsplash.com/@old?utm_source=bricks_mcp&utm_medium=referral';
+		$stored                            = (string) wp_json_encode(
+			[
+				'name' => '',
+				'url'  => $stored_url,
+			],
+			JSON_UNESCAPED_SLASHES
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+				'_unsplash_credit'              => $stored,
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']       = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler']     = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat',
+						'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+					],
+				]
+			),
+		];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $result->get_error_code() );
+		$this->assertSame( [ 'status' => 500, 'attachmentId' => 42 ], $result->get_error_data() );
+		$this->assertSame( '1', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
+		$this->assertSame( $stored, get_post_meta( 42, '_unsplash_credit', true ) );
+
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+		$retried = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertIsArray( $retried );
+		$this->assertSame( 'Pat', $retried['photographer'] );
+		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', $retried['photographerUrl'] );
+		$this->assertArrayNotHasKey( '_unsplash_attribution_pending', $GLOBALS['_bricks_mcp_test_post_meta'][42] );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_import_unsplash_provisional_attachment_is_not_returned_without_read_access(): void {
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_title'  => 'Private mountain',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+				'_unsplash_credit'              => (string) wp_json_encode(
+					[
+						'name' => '',
+						'url'  => 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral',
+					],
+					JSON_UNESCAPED_SLASHES
+				),
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']             = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] = false;
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		unset( $GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] );
+	}
+
+	public function test_import_unsplash_provisional_attachment_is_reused_when_refresh_is_unavailable(): void {
+		$profile = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
+		$credit  = [
+			'name' => '',
+			'url'  => $profile,
+		];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_title'  => 'Saved mountain',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+				'_unsplash_credit'              => (string) wp_json_encode( $credit, JSON_UNESCAPED_SLASHES ),
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$uploads                                      = 0;
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( &$uploads ): array {
+					++$uploads;
+
+					return [ 'id' => 999 ];
+				},
+			]
+		);
+		$import = static fn(): array|\WP_Error => wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$without_key = $import();
+		$this->assertIsArray( $without_key );
+		$this->assertSame( 42, $without_key['attachmentId'] );
+		$this->assertTrue( $without_key['duplicate'] );
+		$this->assertNull( $without_key['photographer'] );
+		$this->assertSame( $profile, $without_key['photographerUrl'] );
+		$this->assertSame( '1', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
+		$this->assertSame( 0, $uploads );
+		$this->assertSame( [], $GLOBALS['_bricks_mcp_test_wp_safe_remote_get_calls'] );
+
+		\Bricks\Database::$global_settings              = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 503 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => 'unavailable',
+		];
+		$unavailable = $import();
+		$this->assertIsArray( $unavailable );
+		$this->assertSame( 42, $unavailable['attachmentId'] );
+		$this->assertTrue( $unavailable['duplicate'] );
+		$this->assertNull( $unavailable['photographer'] );
+		$this->assertSame( $profile, $unavailable['photographerUrl'] );
+		$this->assertSame( '1', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
+		$this->assertSame( $credit, json_decode( (string) get_post_meta( 42, '_unsplash_credit', true ), true ) );
+		$this->assertSame( 0, $uploads );
+
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat',
+						'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+					],
+				]
+			),
+		];
+		$completed = $import();
+		$this->assertIsArray( $completed );
+		$this->assertSame( 'Pat', $completed['photographer'] );
+		$this->assertSame( $profile, $completed['photographerUrl'] );
+		$this->assertArrayNotHasKey( '_unsplash_attribution_pending', $GLOBALS['_bricks_mcp_test_post_meta'][42] );
+		$this->assertSame( 0, $uploads );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_import_unsplash_nameless_retry_keeps_name_from_matching_legacy_rows(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$profile                           = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+				'_unsplash_photographer'        => 'Pat',
+				'_unsplash_photographer_url'    => $profile,
+				'_wp_attached_file'             => '2024/05/photo-1506744038136-46273834b3fb.jpg',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']   = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [ 'links' => [ 'html' => 'https://unsplash.com/@pat' ] ],
+				]
+			),
+		];
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertSame( 'Pat', $result['photographer'] );
+		$this->assertSame( $profile, $result['photographerUrl'] );
+		$this->assertSame( 'Pat', get_post_meta( 42, '_unsplash_photographer', true ) );
+
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 503 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => 'unavailable',
+		];
+		$later = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertIsArray( $later );
+		$this->assertSame( 'Pat', $later['photographer'] );
+		$this->assertSame( $profile, $later['photographerUrl'] );
+	}
+
+	/**
+	 * The combined row is the credit: once it is saved, the import is complete even when the separate rows that earlier
+	 * releases read do not persist, and a later import returns that credit (#426).
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_credit_is_complete_without_its_separate_rows(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']   = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat',
+						'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+					],
+				]
+			),
+		];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer', '_unsplash_photographer_url' ];
+		$completed = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+
+		$this->assertIsArray( $completed );
+		$this->assertFalse( $completed['duplicate'] );
+		$this->assertSame( [ 'Pat', 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral' ], [ $completed['photographer'], $completed['photographerUrl'] ] );
+
+		// A later import, while Unsplash is unavailable, returns the saved credit rather than an unfinished import.
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 503 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => 'unavailable',
+		];
+		$later = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $later );
+		$this->assertTrue( $later['duplicate'] );
+		$this->assertSame( [ 'Pat', 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral' ], [ $later['photographer'], $later['photographerUrl'] ] );
+	}
+
+	/**
+	 * A read-only retry returns the credit an editor saved while it waited, not the older name and URL in its response.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_read_only_retry_returns_credit_saved_meanwhile(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = false;
+		$GLOBALS['_bricks_mcp_test_get_posts_return']            = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_post_meta_cache']             = [];
+		$stored_url = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( $stored_url ): array {
+			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_credit'] = (string) wp_json_encode(
+				[
+					'name' => 'Pat Lee',
+					'url'  => $stored_url,
+				]
+			);
+			unset( $GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_attribution_pending'] );
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => [
+							'name'  => 'Pat',
+							'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+						],
+					]
+				),
+			];
+		};
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertSame( 'Pat Lee', $result['photographer'] );
+		$this->assertSame( $stored_url, $result['photographerUrl'] );
+		$stored = json_decode( (string) get_post_meta( 42, '_unsplash_credit', true ), true );
+		$this->assertSame( [ 'name' => 'Pat Lee', 'url' => $stored_url ], $stored );
+	}
+
+	/**
+	 * A duplicate import of an attachment whose legacy URL is an array reports no profile URL and does not rewrite it.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_duplicate_does_not_report_array_legacy_url(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$legacy_url                        = [ 'https://unsplash.com/@pat' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'         => 'dup_99',
+				'_unsplash_photographer'     => [ 'Pat' ],
+				'_unsplash_photographer_url' => $legacy_url,
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$uploads                                      = 0;
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( &$uploads ): array {
+					++$uploads;
+
+					return [ 'id' => 999 ];
+				},
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat Lee',
+						'links' => [ 'html' => 'https://unsplash.com/@patlee' ],
+					],
+				]
+			),
+		];
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertTrue( $result['duplicate'] );
+		$this->assertNull( $result['photographer'] );
+		$this->assertNull( $result['photographerUrl'] );
+		$this->assertSame( 0, $uploads );
+		$this->assertSame( $legacy_url, get_post_meta( 42, '_unsplash_photographer_url', true ) );
+		$this->assertSame( [ 'Pat' ], get_post_meta( 42, '_unsplash_photographer', true ) );
+		$this->assertSame( '', get_post_meta( 42, '_unsplash_credit', true ) );
+	}
+
+	/**
+	 * An unfinished import that turns unreadable while Unsplash fails is refused for that, on the original and on a replacement found after it was trashed.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_unreadable_pending_attachment_is_incomplete_when_unsplash_fails(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$uploads                           = 0;
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( &$uploads ): array {
+					++$uploads;
+
+					return [ 'id' => 999 ];
+				},
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function (): array {
+			$GLOBALS['_bricks_mcp_test_posts'][42]->post_status = 'trash';
+			bricks_mcp_test_add_post(
+				[
+					'ID'          => 43,
+					'post_type'   => 'attachment',
+					'post_status' => 'inherit',
+				],
+				[
+					'_unsplash_photo_id'            => 'dup_99',
+					'_unsplash_attribution_pending' => '1',
+				]
+			);
+
+			return [
+				'response' => [ 'code' => 429 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => '{}',
+			];
+		};
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ): array {
+			if ( in_array( 42, $args['post__not_in'] ?? [], true ) ) {
+				$GLOBALS['_bricks_mcp_test_posts'][43]->post_status           = 'private';
+				$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][43]     = false;
+				$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][43]     = false;
+
+				return [ 43 ];
+			}
+
+			return [ 42 ];
+		};
+
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$replaced = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertInstanceOf( \WP_Error::class, $replaced );
+		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $replaced->get_error_code() );
+		$this->assertSame( [ 'status' => 403 ], $replaced->get_error_data() );
+		$this->assertSame( 0, $uploads );
+
+		unset( $GLOBALS['_bricks_mcp_test_posts'][43], $GLOBALS['_bricks_mcp_test_post_meta'][43] );
+		$GLOBALS['_bricks_mcp_test_posts'][42]->post_status = 'inherit';
+		$GLOBALS['_bricks_mcp_test_media_http_handler']     = static function (): array {
+			$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = false;
+			$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] = false;
+
+			return [
+				'response' => [ 'code' => 429 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => '{}',
+			];
+		};
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$original = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		$this->assertInstanceOf( \WP_Error::class, $original );
+		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $original->get_error_code() );
+		$this->assertSame( [ 'status' => 403 ], $original->get_error_data() );
+		$this->assertSame( 0, $uploads );
+	}
+
+	/**
+	 * A read-only retry of an unfinished import reads a parent made private during the request from that post alone.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_read_only_retry_sees_private_ancestor_without_busting_post_queries(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 15,
+				'post_type'   => 'page',
+				'post_status' => 'publish',
+			]
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 700,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_parent' => 15,
+			]
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_parent' => 700,
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_post_cache']       = [];
+		$this->assertSame( 'publish', get_post( 15 )->post_status );
+		$this->assertSame( 700, get_post( 42 )->post_parent );
+		$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][42] = false;
+		$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] = static function (): bool {
+			$post = get_post( 42 );
+			while ( $post && 'attachment' === $post->post_type && 'inherit' === $post->post_status && (int) $post->post_parent > 0 ) {
+				$post = get_post( (int) $post->post_parent );
+			}
+
+			return ! $post || 'private' !== $post->post_status;
+		};
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function (): array {
+			$GLOBALS['_bricks_mcp_test_posts'][15]->post_status = 'private';
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'user' => [
+							'name'  => 'Pat',
+							'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+						],
+					]
+				),
+			];
+		};
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_unsplash_import_incomplete', $result->get_error_code() );
+		$this->assertSame( [ 'status' => 403 ], $result->get_error_data() );
+		$this->assertSame( 0, $GLOBALS['_bricks_mcp_test_posts_last_changed'] );
+		$this->assertSame( '1', get_post_meta( 42, '_unsplash_attribution_pending', true ) );
+	}
+
+	/**
+	 * A retry reuses the original attachment when an editor restores it to inherit before the replacement query, which excludes it.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_reuses_original_restored_before_replacement_query(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$stored_url                        = 'https://unsplash.com/@patlee?utm_source=bricks_mcp&utm_medium=referral';
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+			]
+		);
+		$uploads                                      = 0;
+		$GLOBALS['_bricks_mcp_test_post_cache']       = [];
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ) use ( $stored_url ): array {
+			if ( in_array( 42, $args['post__not_in'] ?? [], true ) ) {
+				$GLOBALS['_bricks_mcp_test_posts'][42]->post_status = 'inherit';
+
+				return [];
+			}
+
+			return [ 42 ];
+		};
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( &$uploads ): array {
+					++$uploads;
+
+					return [ 'id' => 999 ];
+				},
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function () use ( $stored_url ): array {
+			$GLOBALS['_bricks_mcp_test_posts'][42]->post_status        = 'trash';
+			$GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_credit'] = (string) wp_json_encode(
+				[
+					'name' => 'Pat Lee',
+					'url'  => $stored_url,
+				]
+			);
+			unset( $GLOBALS['_bricks_mcp_test_post_meta'][42]['_unsplash_attribution_pending'] );
+
+			return [
+				'response' => [ 'code' => 200 ],
+				'headers'  => [ 'content-type' => 'application/json' ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'dup_99',
+						'urls' => [ 'regular' => 'https://images.unsplash.com/photo-99' ],
+						'user' => [
+							'name'  => 'Pat',
+							'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+						],
+					]
+				),
+			];
+		};
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertTrue( $result['duplicate'] );
+		$this->assertSame( 'Pat Lee', $result['photographer'] );
+		$this->assertSame( $stored_url, $result['photographerUrl'] );
+		$this->assertSame( 0, $uploads );
+		$this->assertSame( 0, $GLOBALS['_bricks_mcp_test_posts_last_changed'] );
 	}
 
 	/**
@@ -1425,7 +2363,7 @@ final class MediaTest extends TestCase {
 		foreach ( [ false, 'after_meta' ] as $delete_fail ) {
 			$label = (string) wp_json_encode( $delete_fail );
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 			$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = $delete_fail;
 			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail']  = static function ( int $upload_id ): void {
 				update_post_meta( 15, '_thumbnail_id', $upload_id );
@@ -1526,32 +2464,51 @@ final class MediaTest extends TestCase {
 		$this->assertSame( 'photo_77', get_post_meta( $concurrent['attachmentId'], '_unsplash_photo_id', true ) );
 		$this->assertSame( 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral', $concurrent['photographerUrl'] );
 
-		// An editor's retry that runs as the attribution write fails, and sees the photographer renamed, completes the
-		// unfinished upload, which stays: a failed import never deletes an attachment that a retry has returned.
-		$clear_attachments();
-		$concurrent = null;
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']   = [ '_unsplash_photographer' ];
-		$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = static function () use ( $import, &$concurrent, &$photographer ): void {
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
-			$photographer = 'Pat Lee';
-			$concurrent   = $import();
-		};
-		$cleaned = $import();
-		$this->assertInstanceOf( \WP_Error::class, $cleaned );
-		$this->assertSame( 'bricks_mcp_unsplash_meta_failed', $cleaned->get_error_code() );
-		$this->assertIsArray( $concurrent );
-		$this->assertSame( $cleaned->get_error_data()['attachmentId'], $concurrent['attachmentId'] );
-		$this->assertSame( [ $concurrent['attachmentId'] ], $attachment_ids() );
-		$this->assertSame( 15, get_post( $concurrent['attachmentId'] )->post_parent );
-		$this->assertSame( 'Pat Lee', get_post_meta( $concurrent['attachmentId'], '_unsplash_photographer', true ) );
-		$photographer = 'Pat';
+		// An editor's retry that runs just before or as the attribution write fails, and sees the photographer renamed,
+		// completes the unfinished upload, which stays: a failed import never deletes an attachment that a retry has
+		// returned, and its failed write leaves the retry's whole credit, not its own name beside the retry's URL (#426).
+		foreach ( [ 'before the write', 'as the write fails' ] as $when ) {
+			$clear_attachments();
+			$concurrent = null;
+			$retry      = static function () use ( $import, &$concurrent, &$photographer ): void {
+				if ( null !== $concurrent ) {
+					return;
+				}
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
+				$photographer = 'Pat Lee';
+				$concurrent   = $import();
+				$photographer = 'Pat';
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+			};
+			// This import's credit write fails, in this release the combined row and in earlier ones the URL row.
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = [ '_unsplash_credit', '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']  = 'before the write' === $when ? [
+				'_unsplash_credit'       => $retry,
+				'_unsplash_photographer' => $retry,
+			] : [];
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = 'as the write fails' === $when ? $retry : null;
+			$cleaned = $import();
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = false;
+			$GLOBALS['_bricks_mcp_test_media_before_update_post_meta']  = [];
+			$GLOBALS['_bricks_mcp_test_media_on_update_post_meta_fail'] = null;
+			$this->assertIsArray( $cleaned, $when );
+			$this->assertIsArray( $concurrent, $when );
+			$this->assertSame( $concurrent['attachmentId'], $cleaned['attachmentId'], $when );
+			$this->assertSame( [ 'Pat Lee', $concurrent['photographerUrl'] ], [ $cleaned['photographer'], $cleaned['photographerUrl'] ], $when );
+			$this->assertSame( [ $concurrent['attachmentId'] ], $attachment_ids(), $when );
+			$this->assertSame( 15, get_post( $concurrent['attachmentId'] )->post_parent, $when );
+			$this->assertSame( 'Pat Lee', $concurrent['photographer'], $when );
+			$duplicate = $import();
+			$this->assertSame( $concurrent['attachmentId'], $duplicate['attachmentId'], $when );
+			$this->assertSame( [ 'Pat Lee', $concurrent['photographerUrl'] ], [ $duplicate['photographer'], $duplicate['photographerUrl'] ], $when );
+		}
 
 		// When the photographer URL write fails, the upload is kept with its photo ID, and a retry completes it
 		// instead of uploading a second one. No cleanup delete runs that could strip its meta and then fail, and
 		// a photo ID that WordPress's file name sanitizing would alter is found the same way.
 		foreach ( [ 'photo_77', '-photo_77' ] as $photo_id ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 			$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 			$kept_error = $import( $photo_id );
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $photo_id );
@@ -1595,7 +2552,7 @@ final class MediaTest extends TestCase {
 
 		// A rejected pending mark does not hide the upload: with deletion refused, a retry returns the same attachment
 		// instead of uploading a second one, with its attribution completed. Alone, the mark failure does not fail the import.
-		foreach ( [ [ '_unsplash_attribution_pending' ], [ '_unsplash_attribution_pending', '_unsplash_photographer_url' ] ] as $failing_keys ) {
+		foreach ( [ [ '_unsplash_attribution_pending' ], [ '_unsplash_attribution_pending', '_unsplash_credit' ] ] as $failing_keys ) {
 			$label = (string) wp_json_encode( $failing_keys );
 			$clear_attachments();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = $failing_keys;
@@ -1654,7 +2611,7 @@ final class MediaTest extends TestCase {
 		foreach ( [ 'fresh', 'retry' ] as $completion ) {
 			$clear_attachments();
 			if ( 'retry' === $completion ) {
-				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 				$this->assertInstanceOf( \WP_Error::class, $import(), $completion );
 				$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			}
@@ -1686,7 +2643,7 @@ final class MediaTest extends TestCase {
 		// Another retry that completes the kept upload while this retry waits on Unsplash leaves one attachment:
 		// this retry returns the repaired upload instead of uploading a second one.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 		$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = false;
@@ -1709,7 +2666,7 @@ final class MediaTest extends TestCase {
 		// Photo IDs are case-sensitive. Newer imports of case variants of the photo ID do not hide the kept upload from
 		// its retry, and an import of another case variant uploads its own attachment instead of returning one of them.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 		$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = false;
@@ -1755,7 +2712,7 @@ final class MediaTest extends TestCase {
 		// A kept upload that an editor trashes before the retry is not returned as the import: WordPress purges
 		// trashed media later, so the retry uploads an attachment of its own, which outlives the purge.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = [ '_unsplash_credit' ];
 		$GLOBALS['_bricks_mcp_test_media_wp_delete_attachment_fail'] = 'after_meta';
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']     = false;
@@ -1782,7 +2739,7 @@ final class MediaTest extends TestCase {
 		// author who could read it: the retry uploads an attachment of its own, credited and attached to its post.
 		foreach ( [ 'editor', 'reader' ] as $retrier ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 			$kept_error = $import();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $retrier );
@@ -1807,9 +2764,9 @@ final class MediaTest extends TestCase {
 		// When another import uploads the photo again after the kept upload is deleted, while the retry waits on Unsplash,
 		// the retry returns that replacement rather than upload a second one: as it is once credited, completed by this
 		// retry while its own attribution is unfinished.
-		foreach ( [ 'credited' => false, 'unfinished' => [ '_unsplash_photographer_url' ] ] as $replacement => $failing_keys ) {
+		foreach ( [ 'credited' => false, 'unfinished' => [ '_unsplash_credit' ] ] as $replacement => $failing_keys ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 			$kept_error = $import();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $replacement );
@@ -1848,7 +2805,7 @@ final class MediaTest extends TestCase {
 		};
 		foreach ( [ 'trashed', 'deleted' ] as $gone ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 			$kept_error = $import();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $gone );
@@ -1879,7 +2836,7 @@ final class MediaTest extends TestCase {
 		// When another live attachment of the photo remains after the found replacement is trashed, the retry looks the
 		// photo up again and reuses that one rather than upload another.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$this->assertInstanceOf( \WP_Error::class, $kept_error );
@@ -1909,7 +2866,7 @@ final class MediaTest extends TestCase {
 		// uploaded again: it is reused for a caller who can edit it, and refused to one who cannot read it.
 		foreach ( [ 'editable', 'unreadable' ] as $access ) {
 			$clear_attachments();
-			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 			$kept_error = $import();
 			$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 			$this->assertInstanceOf( \WP_Error::class, $kept_error, $access );
@@ -1945,7 +2902,7 @@ final class MediaTest extends TestCase {
 		// A credited replacement that an editor attaches to a post this caller cannot read is not shown to the caller, nor
 		// uploaded again: the retry is refused.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$this->assertInstanceOf( \WP_Error::class, $kept_error );
@@ -1971,7 +2928,7 @@ final class MediaTest extends TestCase {
 		// The same holds when the caller can read only attachments on public posts and an editor makes the target post,
 		// which this request cached as public, private and imports the credited replacement onto it meanwhile.
 		$clear_attachments();
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$this->assertInstanceOf( \WP_Error::class, $kept_error );
@@ -2013,7 +2970,7 @@ final class MediaTest extends TestCase {
 				'post_parent' => 15,
 			]
 		);
-		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_credit' ];
 		$kept_error = $import();
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$this->assertInstanceOf( \WP_Error::class, $kept_error );
