@@ -318,17 +318,15 @@ final class BuilderTest extends TestCase {
 	#[DataProvider( 'runner_encodings' )]
 	public function test_category_name_limit_holds_whatever_encoding_the_runner_ini_sets( string $ini ): void {
 		// The bootstrap runs once per process, so use a fresh one; the fixture starts it in ISO-8859-1 whatever the runner's ini says.
-		$output = [];
-		$status = 1;
-		exec( escapeshellarg( PHP_BINARY ) . ' ' . $ini . ' ' . escapeshellarg( __DIR__ . '/fixtures/category-name-boundary.php' ) . ' 2>&1', $output, $status );
+		$run = self::category_batch()['encoding'][ $ini ];
 
-		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$this->assertSame( 0, $run['status'], $run['output'] );
 		$this->assertSame(
 			[
 				'result'     => str_repeat( 'ș', 100 ),
 				'categories' => [ str_repeat( 'ș', 100 ) ],
 			],
-			json_decode( implode( "\n", $output ), true )
+			$run['result']
 		);
 	}
 
@@ -389,148 +387,109 @@ final class BuilderTest extends TestCase {
 	}
 
 	/**
-	 * The ini files this process scanned, in load order.
-	 *
-	 * PHP ends every name but the last with ",\n", so a comma inside a path does not split it.
-	 *
-	 * @return string[] Absolute paths.
+	 * @return array<string, mixed>
 	 */
-	private static function scanned_ini_files(): array {
-		return array_values( array_filter( explode( ",\n", rtrim( (string) php_ini_scanned_files(), "\n" ) ) ) );
+	private static function category_batch(): array {
+		static $batch = null;
+		if ( is_array( $batch ) ) {
+			return $batch;
+		}
+
+		[ $first, $second ] = self::callable_names();
+		$output             = [];
+		$status             = 1;
+		exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/category-batch.php' ) . ' all ' . escapeshellarg( $first ) . ' ' . escapeshellarg( $second ) . ' 2>&1', $output, $status );
+		$decoded = json_decode( implode( "\n", $output ), true );
+		if ( 0 !== $status || ! is_array( $decoded ) ) {
+			throw new \RuntimeException( 'category batch failed: ' . implode( "\n", $output ) );
+		}
+		$batch = $decoded;
+
+		return $batch;
+	}
+
+	/**
+	 * @param string[] $callable Names the fixture must still be able to call.
+	 * @return array<string, mixed>
+	 */
+	private static function category_without_mbstring_result( array $callable ): array {
+		return [
+			'mbstring'   => [],
+			'restricted' => $callable,
+			'results'    => [ 'bricks_mcp_duplicate_category', 'Layout' ],
+			'categories' => [ bin2hex( "Lay\xC3out" ), bin2hex( 'Existing' ), bin2hex( 'Layout' ) ],
+		];
 	}
 
 	public static function parent_restrictions(): array {
 		[ $first, $second ] = self::callable_names();
 
 		return [
-			'only the runner\'s'         => [ [] ],
-			'mb_send_mail disabled'      => [ [ 'mb_send_mail' ] ],
-			'passthru disabled'          => [ [ 'passthru' ] ],
-			'uppercase name PHP keeps'   => [ [ strtoupper( $first ) ] ],
-			'environment calls disabled' => [ [ 'getenv', 'putenv' ] ],
-			'space-separated names lost' => [ [], $first . ' ' . $second, [ $first, $second ] ],
+			'only the runner\'s'         => [ 'only the runner\'s', [] ],
+			'mb_send_mail disabled'      => [ 'mb_send_mail disabled', [ 'mb_send_mail' ] ],
+			'passthru disabled'          => [ 'passthru disabled', [ 'passthru' ] ],
+			'uppercase name PHP keeps'   => [ 'uppercase name PHP keeps', [ strtoupper( $first ) ] ],
+			'environment calls disabled' => [ 'environment calls disabled', [ 'getenv', 'putenv' ] ],
+			'space-separated names lost' => [ 'space-separated names lost', [], [ $first, $second ] ],
 		];
 	}
 
 	#[DataProvider( 'parent_restrictions' )]
-	public function test_category_creation_works_without_mbstring( array $disabled, string $lost = '', array $callable = [] ): void {
+	public function test_category_creation_works_without_mbstring( string $label, array $disabled, array $callable = [] ): void {
 		// The launcher keeps this process's disabled functions and disables every mbstring one for the fixture, as on a host without it; the fixture defines only core's compat mb_strlen().
 		// The fixture reports which of these it can still call, so a lost restriction shows even when -n already drops a shared mbstring.
-		// $lost names restrictions the fixture is told about but the child never gets, as if the launcher dropped them.
 		// The list goes to the fixture as an argument, so a runner with putenv() or getenv() disabled still launches it.
 		// A row only shows something when the fixture can call its names: the ones it expects back, and the lowercase form of an uppercase one.
 		foreach ( [ ...$callable, ...array_diff( array_map( 'strtolower', $disabled ), $disabled ) ] as $name ) {
 			$this->assertTrue( function_exists( $name ), $name . '() is disabled in the runner.' );
 		}
-		$disabled = implode( ',', [ ini_get( 'disable_functions' ), ...$disabled ] );
-		$output   = [];
-		$status   = 1;
-		exec( escapeshellarg( PHP_BINARY ) . ' -n -d ' . escapeshellarg( 'disable_functions=' . $disabled ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/run-without-mbstring.php' ) . ' ' . escapeshellarg( $disabled . ',' . $lost ) . ' 2>&1', $output, $status );
+		$run = self::category_batch()['mbstring'][ $label ];
 
-		$this->assertSame( 0, $status, implode( "\n", $output ) );
-		$this->assertSame(
-			[
-				'mbstring'   => [],
-				'restricted' => $callable,
-				'results'    => [ 'bricks_mcp_duplicate_category', 'Layout' ],
-				'categories' => [ bin2hex( "Lay\xC3out" ), bin2hex( 'Existing' ), bin2hex( 'Layout' ) ],
-			],
-			json_decode( implode( "\n", $output ), true )
-		);
+		$this->assertSame( 0, $run['status'], $run['output'] );
+		$this->assertSame( self::category_without_mbstring_result( $callable ), $run['result'] );
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_lacks_putenv(): void {
-		// PHPUnit itself needs getenv(), so only putenv() is taken from the runner here; the dataset covers both in the launched processes.
-		// The runner's php.ini goes along, so an extension it loads only through php -c still loads in the launched PHPUnit.
-		// The launch is the same for every dataset, so the launched PHPUnit runs only the one that keeps just the runner's restrictions.
-		$ini    = php_ini_loaded_file();
-		$output = [];
-		$status = 1;
-		exec( escapeshellarg( PHP_BINARY ) . ( false === $ini ? '' : ' -c ' . escapeshellarg( $ini ) ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) . ',putenv' ) . ' ' . escapeshellarg( dirname( __DIR__, 3 ) . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( dirname( __DIR__, 3 ) . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_works_without_mbstring@only the runner\'s' ) . ' 2>&1', $output, $status );
+		$run = self::category_batch()['lacks_putenv'];
 
-		$this->assertSame( 0, $status, implode( "\n", $output ) );
-		$this->assertStringContainsString( 'OK (1 test,', implode( "\n", $output ) );
+		$this->assertSame( 0, $run['status'], $run['output'] );
+		$this->assertSame( self::category_without_mbstring_result( [] ), $run['result'] );
 	}
 
 	public function test_category_creation_without_mbstring_rows_run_where_the_runner_disables_their_names(): void {
-		// A runner that disables the names these rows pick makes the launched PHPUnit pick others, so the space-separated row still sees them and the uppercase row still tells them apart from the lowercase one.
-		// ucfirst and passthru, the names these rows once used, are disabled too.
-		$ini    = php_ini_loaded_file();
-		$output = [];
-		$status = 1;
-		exec( escapeshellarg( PHP_BINARY ) . ( false === $ini ? '' : ' -c ' . escapeshellarg( $ini ) ) . ' -d ' . escapeshellarg( 'disable_functions=' . implode( ',', [ ini_get( 'disable_functions' ), 'ucfirst', 'passthru', ...self::callable_names() ] ) ) . ' ' . escapeshellarg( dirname( __DIR__, 3 ) . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( dirname( __DIR__, 3 ) . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_works_without_mbstring@(uppercase name PHP keeps|space-separated names lost)' ) . ' 2>&1', $output, $status );
+		[ $first, $second ] = self::callable_names();
+		$rows               = self::category_batch()['rows'];
 
-		$this->assertSame( 0, $status, implode( "\n", $output ) );
-		$this->assertStringContainsString( 'OK (2 tests,', implode( "\n", $output ) );
+		$this->assertSame( 0, $rows['status'], $rows['output'] );
+		$this->assertSame( [], array_intersect( $rows['space_names'], [ $first, $second, 'ucfirst', 'passthru' ] ) );
+		$this->assertSame( self::category_without_mbstring_result( $rows['space_names'] ), $rows['space'] );
+		$this->assertSame( self::category_without_mbstring_result( [] ), $rows['uppercase'] );
+		$this->assertTrue( $rows['lowercase_callable'] );
+		$this->assertNotSame( strtolower( (string) $rows['uppercase_disabled'] ), $rows['uppercase_disabled'] );
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_loads_its_extensions_with_c(): void {
-		// This process's php.ini and scanned files go into one file that a runner loads with -c and scanning off, so its extensions, PHPUnit's among them, come only from -c.
-		// The file also prepends a script that logs each process loading it, so the nested PHPUnit shows it got the file even where the default php.ini loads every extension.
-		// This process's disable_functions goes along too, so a function the runner enabled with -d over its php.ini stays enabled.
-		$ini   = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
-		$log   = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
-		$files = array_filter( [ php_ini_loaded_file(), ...self::scanned_ini_files() ] );
-		file_put_contents( $ini, implode( "\n", [ ...array_map( 'file_get_contents', $files ), 'auto_prepend_file = "' . __DIR__ . '/fixtures/record-ini-load.php"', 'bricks_mcp_test_log = "' . $log . '"' ] ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-		$output = [];
-		$status = 1;
-		try {
-			exec( 'PHP_INI_SCAN_DIR= ' . escapeshellarg( PHP_BINARY ) . ' -c ' . escapeshellarg( $ini ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) ) . ' ' . escapeshellarg( dirname( __DIR__, 3 ) . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( dirname( __DIR__, 3 ) . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_without_mbstring_runs_where_the_runner_lacks_putenv' ) . ' 2>&1', $output, $status );
-			$loaded = file( $log, FILE_IGNORE_NEW_LINES );
-		} finally {
-			unlink( $ini ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
-			unlink( $log ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
-		}
+		$run = self::category_batch()['loads_c'];
 
-		$this->assertSame( 0, $status, implode( "\n", $output ) );
-		$this->assertStringContainsString( 'OK (1 test', implode( "\n", $output ) );
-		$this->assertSame( [ '::test_category_creation_without_mbstring_runs_where_the_runner_lacks_putenv', '::test_category_creation_works_without_mbstring@only the runner\'s' ], $loaded );
+		$this->assertSame( 0, $run['status'], $run['output'] );
+		$this->assertSame( [ 'lacks-putenv', 'only the runner\'s' ], $run['loaded'] );
+		$this->assertSame( $run['expected_extensions'], $run['extensions'] );
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_scans_ini_files_from_a_path_with_a_comma(): void {
-		// This process's scanned files are copied, in order, into a directory whose name has a comma, and the launched PHPUnit scans only that one.
-		// Its -c test must still copy every scanned file, DOM's among them, into the php.ini it hands its runner.
-		// This process's disable_functions goes along too, so a function the runner enabled with -d over its php.ini stays enabled.
-		$dir = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
-		unlink( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
-		$dir .= ',qa';
-		// Only this user can enter the directory, so the copied host configuration stays private; a directory someone else made at that path fails the test instead of being used.
-		$this->assertTrue( mkdir( $dir, 0700 ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-		$copies = [];
-		foreach ( self::scanned_ini_files() as $index => $file ) {
-			$copies[] = sprintf( '%s/%03d-%s', $dir, $index, basename( $file ) );
-			copy( $file, end( $copies ) );
-		}
-		$ini    = php_ini_loaded_file();
-		$output = [];
-		$status = 1;
-		try {
-			exec( 'PHP_INI_SCAN_DIR=' . escapeshellarg( $dir ) . ' ' . escapeshellarg( PHP_BINARY ) . ( false === $ini ? '' : ' -c ' . escapeshellarg( $ini ) ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) ) . ' ' . escapeshellarg( dirname( __DIR__, 3 ) . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( dirname( __DIR__, 3 ) . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_without_mbstring_runs_where_the_runner_loads_its_extensions_with_c' ) . ' 2>&1', $output, $status );
-		} finally {
-			array_map( 'unlink', $copies );
-			rmdir( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
-		}
+		$run = self::category_batch()['scans'];
 
-		$this->assertSame( 0, $status, implode( "\n", $output ) );
-		$this->assertStringContainsString( 'OK (1 test', implode( "\n", $output ) );
+		$this->assertSame( 0, $run['status'], $run['output'] );
+		$this->assertSame( $run['scanned'], $run['copied'] );
+		$this->assertSame( $run['expected_extensions'], $run['extensions'] );
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_enables_exec_over_its_php_ini(): void {
-		// The launched PHPUnit loads a php.ini that disables exec() and gets it back through -d, as a runner started with -d disable_functions= over a host php.ini does.
-		// Its -c and comma tests hand that php.ini on to the PHPUnit they launch, so they must pass the effective list along too, or that PHPUnit cannot start the fixture.
-		$ini    = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
-		$loaded = php_ini_loaded_file();
-		file_put_contents( $ini, ( false === $loaded ? '' : file_get_contents( $loaded ) ) . "\ndisable_functions = exec\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-		$output = [];
-		$status = 1;
-		try {
-			exec( escapeshellarg( PHP_BINARY ) . ' -c ' . escapeshellarg( $ini ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) ) . ' ' . escapeshellarg( dirname( __DIR__, 3 ) . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( dirname( __DIR__, 3 ) . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_without_mbstring_runs_where_the_runner_(loads_its_extensions_with_c|scans_ini_files_from_a_path_with_a_comma)' ) . ' 2>&1', $output, $status );
-		} finally {
-			unlink( $ini ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
-		}
+		$run = self::category_batch()['enables_exec'];
 
-		$this->assertSame( 0, $status, implode( "\n", $output ) );
-		$this->assertStringContainsString( 'OK (2 tests,', implode( "\n", $output ) );
+		$this->assertSame( 0, $run['status'], $run['output'] );
+		$this->assertSame( 0, $run['loads_c_status'], $run['output'] );
+		$this->assertSame( 0, $run['scans_status'], $run['output'] );
 	}
 
 	public function test_category_deletion_uncategorizes_its_classes(): void {
