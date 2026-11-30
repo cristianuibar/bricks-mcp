@@ -2111,6 +2111,7 @@ final class ContentTest extends TestCase {
 
 	/**
 	 * An unsupported Twitter title that a later sanitizer turns into a style does not block a Slim SEO description.
+	 * Oversized styled HTML in Bricks' unsupported canonical field does not block a valid title.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -2118,6 +2119,26 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	public function test_unsupported_twitter_title_does_not_block_a_slim_seo_description(): void {
+		$this->fake_bricks_page_settings();
+		$canonical = '<p style="color: red">' . str_repeat( 'x', 1048577 ) . '</p>';
+		$bricks    = [
+			'postId' => self::POST_ID,
+			'seo'    => [
+				'title'     => 'A roof that lasts',
+				'canonical' => $canonical,
+			],
+		];
+
+		$this->assertTrue( ( new \BricksMCP\Safety\CssGuard() )->check( true, $bricks, 'bricks-mcp/update-seo' ) );
+
+		$bricks_result = $this->call( 'bricks-mcp/update-seo', $bricks );
+
+		$this->assertIsArray( $bricks_result );
+		$this->assertSame( 'bricks', $bricks_result['source'] );
+		$this->assertSame( [ 'canonical' ], $bricks_result['unsupported'] );
+		$this->assertSame( [ 'title' ], $bricks_result['updated'] );
+		$this->assertSame( 'A roof that lasts', get_post_meta( self::POST_ID, '_bricks_page_settings', true )['documentTitle'] );
+
 		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		add_filter( 'sanitize_text_field', static fn( string $text ): string => html_entity_decode( $text, ENT_QUOTES | ENT_HTML5 ) );

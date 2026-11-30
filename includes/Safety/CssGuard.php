@@ -292,13 +292,13 @@ final class CssGuard {
 			return $this->scan_input( $input );
 		}
 
-		$seo     = (array) $seo;
-		$stored  = array_flip( ( new Content() )->stored_seo_text_fields() );
-		$fields  = array_filter(
+		$seo       = (array) $seo;
+		$supported = array_flip( ( new Content() )->stored_seo_fields() );
+		$fields    = array_filter(
 			Content::SEO_TEXT_FIELDS,
-			static fn( string $field ): bool => isset( $stored[ $field ] ) && is_string( $seo[ $field ] ?? null )
+			static fn( string $field ): bool => isset( $supported[ $field ] ) && is_string( $seo[ $field ] ?? null )
 		);
-		$ignored = array_diff( Content::SEO_TEXT_FIELDS, array_keys( $stored ) );
+		$skipped   = array_diff( array_keys( $seo ), array_keys( $supported ) );
 		foreach ( [ true, false ] as $oversized ) {
 			foreach ( $fields as $field ) {
 				if ( ( strlen( $seo[ $field ] ) > self::HTML_SIZE_LIMIT ) === $oversized ) {
@@ -311,7 +311,7 @@ final class CssGuard {
 		}
 
 		// Replaced rather than assigned, so a caller's reference to `seo` is left as it was.
-		return $this->scan_input( array_replace( $input, [ 'seo' => array_diff_key( $seo, array_flip( array_merge( $fields, $ignored ) ) ) ] ) );
+		return $this->scan_input( array_replace( $input, [ 'seo' => array_diff_key( $seo, array_flip( array_merge( $fields, $skipped ) ) ) ] ) );
 	}
 
 	/**
