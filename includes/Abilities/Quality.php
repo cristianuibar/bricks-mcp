@@ -77,7 +77,7 @@ final class Quality implements Module {
 	private function diagnose_page_definition(): array {
 		return [
 			'label'               => __( 'Diagnose Bricks page', 'bricks-mcp' ),
-			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), query loops without query.objectType (Bricks rejects every write to the page with invalid_query_shape until it is set), children that point to missing elements, header or footer content stored in the page content meta, linked icons, images and buttons without an accessible name, buttons and text links to "#" or an empty URL, and a logo text that is another domain. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Other structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
+			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), query loops without query.objectType (Bricks rejects every write to the page with invalid_query_shape until it is set), children that point to missing elements, header or footer content stored in the page content meta, linked icons, images and buttons without an accessible name, buttons and text links to "#" or an empty URL, links to a same-page #fragment that no element on the page has as its id, and a logo text that is another domain. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Other structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
 			'category'            => 'bricks-mcp-qa',
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -595,8 +595,9 @@ final class Quality implements Module {
 	 * @return array<int, array<string, mixed>>
 	 */
 	private function lint_elements( array $elements, array $context ): array {
-		$ids    = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
-		$issues = [];
+		$ids     = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
+		$anchors = $this->anchor_ids( $elements );
+		$issues  = [];
 
 		foreach ( $elements as $element ) {
 			$id       = $this->printable_id( $element['id'] ?? null );
@@ -614,6 +615,7 @@ final class Quality implements Module {
 				$this->lint_mobile_padding( $id, $name, $settings, $context['breakpoints'] ),
 				$this->lint_link_name( $id, $name, $settings ),
 				$this->lint_placeholder_link( $id, $name, $settings ),
+				$this->lint_dangling_fragment( $id, $name, $settings, $anchors ),
 				$this->lint_logo_text( $id, $name, $settings )
 			);
 		}
@@ -1014,6 +1016,41 @@ final class Quality implements Module {
 	}
 
 	/**
+	 * Links to a same-page fragment that no element on the page renders as its id.
+	 *
+	 * @param string               $id       Element ID.
+	 * @param string               $name     Element type.
+	 * @param array<string, mixed> $settings Element settings.
+	 * @param array<string, int>   $anchors  HTML ids the page renders, as keys.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function lint_dangling_fragment( string $id, string $name, array $settings, array $anchors ): array {
+		$link = 'image' !== $name || 'url' === ( $settings['link'] ?? null ) ? $this->link_of( $name, $settings ) : null;
+
+		if ( null === $link || ! in_array( $link['type'] ?? 'external', [ '', 'external' ], true ) || $this->has_click_interaction( $settings ) ) {
+			return [];
+		}
+
+		$url      = is_string( $link['url'] ?? null ) ? trim( $link['url'] ) : '';
+		$fragment = substr( $url, 1 );
+
+		// Only a plain id is checked, so dynamic data and encoded fragments are skipped and the message prints safe text. "#top" scrolls to the top without a target.
+		if ( ! str_starts_with( $url, '#' ) || 1 !== preg_match( self::PRINTABLE_ID_PATTERN, $fragment ) || 'top' === strtolower( $fragment ) || isset( $anchors[ $fragment ] ) ) {
+			return [];
+		}
+
+		return [
+			$this->issue(
+				$id,
+				'warning',
+				'dangling_fragment',
+				sprintf( 'Element %1$s (%2$s) links to "#%3$s", but no element on this page has the id "%3$s", so the link scrolls nowhere. Ignore this when the target is in the header or footer template.', $id, $name, $fragment ),
+				sprintf( 'Call bricks/update-element for %s and set link.url to "#brxe-" plus the id of the target element, or to its _cssId when it has one. Send the complete current link with the change.', $id )
+			),
+		];
+	}
+
+	/**
 	 * A logo text that is a domain other than the site's own, printed as the logo's alt text.
 	 *
 	 * @param string               $id       Element ID.
@@ -1042,6 +1079,35 @@ final class Quality implements Module {
 				sprintf( 'Call bricks/update-element for %s and set logoText to the site or brand name.', $id )
 			),
 		];
+	}
+
+	/**
+	 * HTML ids the elements render: _cssId when set, else brxe-{id}, plus an id in _attributes.
+	 *
+	 * @param array<int, array<string, mixed>> $elements Elements of the page.
+	 * @return array<string, int>
+	 */
+	private function anchor_ids( array $elements ): array {
+		$anchors = [];
+
+		foreach ( $elements as $element ) {
+			$settings = $this->settings_of( $element );
+			$css_id   = is_string( $settings['_cssId'] ?? null ) ? trim( $settings['_cssId'] ) : '';
+
+			if ( '' !== $css_id ) {
+				$anchors[] = $css_id;
+			} elseif ( is_scalar( $element['id'] ?? null ) ) {
+				$anchors[] = 'brxe-' . $element['id'];
+			}
+
+			foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
+				if ( is_array( $attribute ) && 'id' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
+					$anchors[] = trim( (string) ( $attribute['value'] ?? '' ) );
+				}
+			}
+		}
+
+		return array_flip( $anchors );
 	}
 
 	/**

@@ -383,6 +383,7 @@ final class QualityTest extends TestCase {
 				$this->element( 'btn005', 'button', $link( [ 'type' => 'external', 'url' => 'https://example.com/book' ] ) ),
 				$this->element( 'btn006', 'button', $link( [ 'type' => 'external', 'url' => '#' ] ) + [ '_interactions' => [ [ 'trigger' => 'click', 'action' => 'show', 'target' => 'popup' ] ] ] ),
 				$this->element( 'btn007', 'button', [ 'text' => 'Open' ] ),
+				$this->element( 'sec001', 'section', [] ),
 			]
 		);
 
@@ -391,6 +392,49 @@ final class QualityTest extends TestCase {
 		$this->assertSame( 'warnings', $report['status'] );
 		$this->assertSame( [ 'placeholder_link' => [ 'btn001', 'txt001', 'btn002' ] ], $this->ids_by_type( $report ) );
 		$this->assertStringContainsString( 'bricks/update-element for btn001 and set link.url', $report['issues'][0]['fix'] );
+	}
+
+	/**
+	 * A button to #brxe-sec001 on a page without that element was reported clean (#662).
+	 *
+	 * @return void
+	 */
+	public function test_link_to_a_fragment_no_element_renders_is_a_warning(): void {
+		$link = static fn( string $url, array $extra = [] ): array => [
+			'text' => 'Jump',
+			'link' => $extra + [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'btn003', 'button', $link( '#brxe-sec001' ) ),
+				$this->element( 'sec002', 'section', [] ),
+				$this->element( 'sec003', 'section', [ '_cssId' => 'pricing' ] ),
+				$this->element( 'div001', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => 'faq' ] ] ] ),
+				$this->element( 'btn010', 'button', $link( '#brxe-sec002' ) ),
+				$this->element( 'btn011', 'button', $link( '#pricing' ) ),
+				$this->element( 'btn012', 'button', $link( '#brxe-sec003' ) ),
+				$this->element( 'txt010', 'text-link', $link( '#faq' ) ),
+				$this->element( 'txt011', 'text-link', $link( ' #contact' ) ),
+				$this->element( 'btn013', 'button', $link( '#top' ) ),
+				$this->element( 'btn014', 'button', $link( '#{post_id}' ) ),
+				$this->element( 'btn015', 'button', $link( '/about/#team' ) ),
+				$this->element( 'btn016', 'button', $link( '#contact', [ 'type' => 'internal' ] ) ),
+				$this->element( 'btn017', 'button', $link( '#contact' ) + [ '_interactions' => [ [ 'trigger' => 'click', 'action' => 'scrollTo' ] ] ] ),
+				$this->element( 'icon10', 'icon', $link( '#brxe-gone01', [ 'ariaLabel' => 'Up' ] ) ),
+				$this->element( 'img010', 'image', [ 'altText' => 'Map', 'link' => 'url', 'url' => [ 'type' => 'external', 'url' => '#map' ] ] ),
+				$this->element( 'img011', 'image', [ 'altText' => 'Map', 'link' => 'lightbox', 'url' => [ 'type' => 'external', 'url' => '#map' ] ] ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( 'warnings', $report['status'] );
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn003', 'btn012', 'txt011', 'icon10', 'img010' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'links to "#brxe-sec001", but no element on this page has the id "brxe-sec001"', $report['issues'][0]['message'] );
+		$this->assertStringContainsString( 'bricks/update-element for btn003 and set link.url', $report['issues'][0]['fix'] );
 	}
 
 	/**
