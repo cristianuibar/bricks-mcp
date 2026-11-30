@@ -1068,6 +1068,7 @@ final class MediaTest extends TestCase {
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = false;
 		$retried = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
 		$this->assertIsArray( $retried );
+		$this->assertTrue( $retried['duplicate'] );
 		$this->assertSame( 'Pat', $retried['photographer'] );
 		$this->assertSame( 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral', $retried['photographerUrl'] );
 	}
