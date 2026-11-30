@@ -471,10 +471,6 @@ final class CssGuard {
 	 * @return \WP_Error|null
 	 */
 	private function scan_html( string $html, string $path, bool $plain_text = false ): ?\WP_Error {
-		if ( $plain_text && strlen( $html ) > self::HTML_SIZE_LIMIT ) {
-			return $this->unchecked_error( $path, 'html_size', __( 'HTML exceeds the 1 MB limit.', 'bricks-mcp' ) );
-		}
-
 		if ( ! $this->may_hold_style_markup( $html ) ) {
 			return null;
 		}

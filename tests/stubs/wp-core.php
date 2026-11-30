@@ -142,16 +142,6 @@ if ( ! function_exists( 'get_metadata_default' ) ) {
 	}
 }
 
-if ( ! function_exists( 'sanitize_meta' ) ) {
-	function sanitize_meta( string $meta_key, mixed $meta_value, string $object_type, string $object_subtype = '' ): mixed {
-		if ( '' !== $object_subtype ) {
-			$meta_value = apply_filters( "sanitize_{$object_type}_meta_{$meta_key}_for_{$object_subtype}", $meta_value, $meta_key, $object_type, $object_subtype );
-		}
-
-		return apply_filters( "sanitize_{$object_type}_meta_{$meta_key}", $meta_value, $meta_key, $object_type );
-	}
-}
-
 if ( ! function_exists( 'wp_is_post_revision' ) ) {
 	function wp_is_post_revision( mixed $post ): int|false {
 		$found = get_post( $post );
@@ -161,18 +151,13 @@ if ( ! function_exists( 'wp_is_post_revision' ) ) {
 
 if ( ! function_exists( 'update_metadata' ) ) {
 	function update_metadata( string $meta_type, int $object_id, string $meta_key, mixed $meta_value, mixed $prev_value = '' ): int|bool {
-		// WordPress unslashes meta values before storing them, then sanitize_meta() and the add or update filter see that value.
-		$meta_value = sanitize_meta( $meta_key, wp_unslash( $meta_value ), $meta_type );
+		// WordPress unslashes meta values before storing them.
+		$meta_value = wp_unslash( $meta_value );
 		$meta       = $GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ] ?? [];
 		// Like WordPress, a value unchanged from the one in the request's meta cache returns false without a query.
 		$cached = is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ? ( $GLOBALS['_bricks_mcp_test_post_meta_cache'][ $object_id ] ?? $meta ) : $meta;
 		if ( array_key_exists( $meta_key, $cached ) && $cached[ $meta_key ] === $meta_value ) {
 			return false;
-		}
-		$exists = array_key_exists( $meta_key, $meta );
-		$check  = apply_filters( $exists ? "update_{$meta_type}_metadata" : "add_{$meta_type}_metadata", null, $object_id, $meta_key, $meta_value, $exists ? $prev_value : false );
-		if ( null !== $check ) {
-			return $exists ? (bool) $check : $check;
 		}
 		$data = [
 			'post_id'    => $object_id,
