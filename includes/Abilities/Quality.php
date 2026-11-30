@@ -18,7 +18,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Lints stored Bricks element data and provides the audit workflow prompt.
  *
  * Checks that Bricks enforces on every write (unknown element types, invalid parent references,
- * duplicate ids, query, image and link shapes, circular references) are not repeated here.
+ * duplicate ids, image and link shapes, circular references) are not repeated here. The query
+ * objectType check is the exception: loops saved before Bricks 2.5 lack it, and Bricks then
+ * rejects every write to the page, including writes to other elements.
  */
 final class Quality implements Module {
 
@@ -68,7 +70,7 @@ final class Quality implements Module {
 	private function diagnose_page_definition(): array {
 		return [
 			'label'               => __( 'Diagnose Bricks page', 'bricks-mcp' ),
-			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), children that point to missing elements and header or footer content stored in the page content meta. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
+			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), query loops without query.objectType (Bricks rejects every write to the page with invalid_query_shape until it is set), children that point to missing elements and header or footer content stored in the page content meta. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Other structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
 			'category'            => 'bricks-mcp-qa',
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -597,6 +599,7 @@ final class Quality implements Module {
 				$issues,
 				$this->lint_children( $id, $element, $ids ),
 				$this->lint_keys( $id, $settings ),
+				$this->lint_query_shape( $id, $settings ),
 				$this->lint_css_and_scripts( $id, $name, $settings ),
 				$this->lint_colors( $id, $settings, $context['tokens'] ),
 				$this->lint_class_references( $id, $settings, $context['classIds'] ),
@@ -672,6 +675,31 @@ final class Quality implements Module {
 		}
 
 		return $issues;
+	}
+
+	/**
+	 * A query without objectType, which Bricks 2.5 rejects on every write to the page.
+	 *
+	 * @param string               $id       Element ID.
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function lint_query_shape( string $id, array $settings ): array {
+		$query = $settings['query'] ?? null;
+
+		if ( ! is_array( $query ) || ( is_string( $query['objectType'] ?? null ) && '' !== trim( $query['objectType'] ) ) ) {
+			return [];
+		}
+
+		return [
+			$this->issue(
+				$id,
+				'error',
+				'invalid_query_shape',
+				sprintf( 'Element %s has a query without objectType. Bricks rejects every write to this page with invalid_query_shape until it is set, even writes to other elements.', $id ),
+				sprintf( 'Call bricks/update-element for %s and set query.objectType to "post", "term" or "user". Send the complete current query from bricks/get-page-elements with objectType added, not objectType alone. A query saved without objectType ran as a post query, so "post" keeps its output.', $id )
+			),
+		];
 	}
 
 	/**
