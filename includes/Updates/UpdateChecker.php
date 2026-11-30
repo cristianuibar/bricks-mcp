@@ -434,29 +434,36 @@ final class UpdateChecker {
 	 *
 	 * Runs on plugin deactivation: an inactive plugin loads no verifier, so a
 	 * cached offer must not stay installable. Other plugins' offers are kept.
-	 * A cache a concurrent check stored after the read is left as stored, unless
-	 * it still lists this plugin, in which case only this plugin's entries go.
 	 *
 	 * @return void
 	 */
 	public static function forget_update_offer(): void {
-		$updates = get_site_transient( 'update_plugins' );
-
-		if ( ! self::drop_cached_plugin_entries( $updates ) ) {
+		if ( wp_using_ext_object_cache() || ( function_exists( 'wp_installing' ) && wp_installing() ) ) {
 			return;
 		}
 
-		$current = get_site_transient( 'update_plugins' );
+		$option_name = '_site_transient_update_plugins';
 
-		if ( $current !== $updates ) {
-			if ( ! self::drop_cached_plugin_entries( $current ) ) {
+		for ( $attempt = 0; $attempt < 3; ++$attempt ) {
+			$raw = self::read_raw_update_plugins_option( $option_name );
+			if ( ! is_string( $raw ) ) {
 				return;
 			}
 
-			$updates = $current;
-		}
+			$updates = maybe_unserialize( $raw );
+			if ( ! self::drop_cached_plugin_entries( $updates ) ) {
+				return;
+			}
 
-		set_site_transient( 'update_plugins', $updates );
+			$replaced = self::replace_update_plugins_option( $option_name, $raw, $updates );
+			if ( false === $replaced ) {
+				return;
+			}
+			if ( $replaced > 0 ) {
+				self::refresh_update_plugins_option_cache( $option_name, $updates );
+				return;
+			}
+		}
 	}
 
 	/**
@@ -482,6 +489,101 @@ final class UpdateChecker {
 		}
 
 		return $removed;
+	}
+
+	/**
+	 * Raw option_value or meta_value of the update_plugins site transient.
+	 *
+	 * @param string $option_name Option name (`_site_transient_update_plugins`).
+	 * @return string|null Serialized stored value, or null when the row is absent.
+	 */
+	private static function read_raw_update_plugins_option( string $option_name ): ?string {
+		global $wpdb;
+
+		if ( is_multisite() ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- get_site_option() applies filters and does not return the stored bytes.
+			$row = $wpdb->get_row(
+				$wpdb->prepare(
+					"SELECT meta_value AS option_value FROM {$wpdb->sitemeta} WHERE meta_key = %s AND site_id = %d LIMIT 1",
+					$option_name,
+					(int) get_current_network_id()
+				)
+			);
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- get_option() applies filters and does not return the stored bytes.
+			$row = $wpdb->get_row(
+				$wpdb->prepare(
+					"SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+					$option_name
+				)
+			);
+		}
+
+		if ( ! is_object( $row ) || ! is_string( $row->option_value ) ) {
+			return null;
+		}
+
+		return $row->option_value;
+	}
+
+	/**
+	 * Replace the stored transient when it still holds $expected_raw.
+	 *
+	 * @param string $option_name  Option name (`_site_transient_update_plugins`).
+	 * @param string $expected_raw Serialized value read before the update.
+	 * @param object $updates      Transient value with this plugin removed.
+	 * @return int|false Rows changed, 0 when a concurrent write kept the row, false when the database refused the UPDATE.
+	 */
+	private static function replace_update_plugins_option( string $option_name, string $expected_raw, object $updates ): int|false {
+		global $wpdb;
+
+		$serialized = maybe_serialize( $updates );
+
+		if ( is_multisite() ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_site_option() cannot match the previous value in its UPDATE.
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$wpdb->sitemeta} SET meta_value = %s WHERE site_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+					$serialized,
+					(int) get_current_network_id(),
+					$option_name,
+					$expected_raw
+				)
+			);
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_option() cannot match the previous value in its UPDATE.
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST( CONVERT( option_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+					$serialized,
+					$option_name,
+					$expected_raw
+				)
+			);
+		}
+
+		return false === $result ? false : (int) $result;
+	}
+
+	/**
+	 * Point the option cache at the value just written.
+	 *
+	 * @param string $option_name Option name (`_site_transient_update_plugins`).
+	 * @param object $updates     Value written to the row.
+	 * @return void
+	 */
+	private static function refresh_update_plugins_option_cache( string $option_name, object $updates ): void {
+		if ( is_multisite() ) {
+			wp_cache_set( (int) get_current_network_id() . ':' . $option_name, $updates, 'site-options' );
+			return;
+		}
+
+		wp_cache_delete( $option_name, 'options' );
+		$alloptions = wp_cache_get( 'alloptions', 'options' );
+		if ( is_array( $alloptions ) && array_key_exists( $option_name, $alloptions ) ) {
+			$alloptions[ $option_name ] = maybe_serialize( $updates );
+			wp_cache_set( 'alloptions', $alloptions, 'options' );
+		}
 	}
 
 	/**

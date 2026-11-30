@@ -174,6 +174,27 @@ if ( ! function_exists( 'wp_cache_incr' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_cache_get' ) ) {
+	function wp_cache_get( int|string $key, string $group = '', bool $force = false, ?bool &$found = null ): mixed {
+		unset( $force );
+		$full_key = $group . ':' . $key;
+		if ( ! array_key_exists( $full_key, $GLOBALS['_bricks_mcp_test_cache'] ) ) {
+			$found = false;
+			return false;
+		}
+		$found = true;
+		return $GLOBALS['_bricks_mcp_test_cache'][ $full_key ];
+	}
+}
+
+if ( ! function_exists( 'wp_cache_set' ) ) {
+	function wp_cache_set( int|string $key, mixed $data, string $group = '', int $expire = 0 ): bool {
+		unset( $expire );
+		$GLOBALS['_bricks_mcp_test_cache'][ $group . ':' . $key ] = $data;
+		return true;
+	}
+}
+
 if ( ! function_exists( 'wp_cache_delete' ) ) {
 	function wp_cache_delete( int|string $key, string $group = '' ): bool {
 		$full_key = $group . ':' . $key;
@@ -201,6 +222,40 @@ if ( ! function_exists( 'wp_using_ext_object_cache' ) ) {
 			$GLOBALS['_bricks_mcp_test_ext_object_cache'] = $using;
 		}
 		return (bool) ( $GLOBALS['_bricks_mcp_test_ext_object_cache'] ?? false );
+	}
+}
+
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite(): bool {
+		return (bool) ( $GLOBALS['_bricks_mcp_test_is_multisite'] ?? false );
+	}
+}
+
+if ( ! function_exists( 'get_current_network_id' ) ) {
+	function get_current_network_id(): int {
+		return (int) ( $GLOBALS['_bricks_mcp_test_network_id'] ?? 1 );
+	}
+}
+
+if ( ! function_exists( 'maybe_unserialize' ) ) {
+	function maybe_unserialize( mixed $data ): mixed {
+		if ( ! is_string( $data ) ) {
+			return $data;
+		}
+		$trimmed = trim( $data );
+		$length  = strlen( $trimmed );
+		$first   = $length > 0 ? $trimmed[0] : '';
+		$last    = $length > 0 ? $trimmed[ $length - 1 ] : '';
+		$typed   = ( 'N' === $first && ';' === $last )
+			|| ( in_array( $first, [ 'b', 'i', 'd', 's', 'a', 'O', 'C' ], true ) && ':' === ( $trimmed[1] ?? '' ) && ( ';' === $last || '}' === $last ) );
+		if ( ! $typed ) {
+			return $data;
+		}
+		$value = unserialize( $trimmed );
+		if ( false === $value && 'b:0;' !== $trimmed ) {
+			return $data;
+		}
+		return $value;
 	}
 }
 
@@ -247,21 +302,34 @@ $GLOBALS['_bricks_mcp_test_site_transients'] = [];
 if ( ! function_exists( 'get_site_transient' ) ) {
 	function get_site_transient( string $transient ): mixed {
 		// WordPress filters the stored value through "site_transient_{$transient}".
-		return bricks_mcp_test_run_filter( "site_transient_{$transient}", $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] ?? false, $transient );
+		if ( wp_using_ext_object_cache() ) {
+			$stored = $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] ?? false;
+		} else {
+			$stored = get_option( '_site_transient_' . $transient );
+		}
+		return bricks_mcp_test_run_filter( "site_transient_{$transient}", $stored, $transient );
 	}
 }
 
 if ( ! function_exists( 'set_site_transient' ) ) {
 	function set_site_transient( string $transient, mixed $value, int $expiration = 0 ): bool {
-		$GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] = $value;
+		unset( $expiration );
+		if ( wp_using_ext_object_cache() ) {
+			$GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] = $value;
+			return true;
+		}
+		update_option( '_site_transient_' . $transient, $value );
 		return true;
 	}
 }
 
 if ( ! function_exists( 'delete_site_transient' ) ) {
 	function delete_site_transient( string $transient ): bool {
-		unset( $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] );
-		return true;
+		if ( wp_using_ext_object_cache() ) {
+			unset( $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] );
+			return true;
+		}
+		return delete_option( '_site_transient_' . $transient );
 	}
 }
 

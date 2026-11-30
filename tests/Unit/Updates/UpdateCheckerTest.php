@@ -584,33 +584,98 @@ final class UpdateCheckerTest extends TestCase {
 	 * Test: deactivation drops only this plugin's cached update entries.
 	 *
 	 * An inactive plugin loads no verifier, so its offer must not stay installable.
-	 * Other plugins stay in response and no_update. A concurrent refresh that
-	 * replaces the cache is kept, including a newer offer for another plugin.
+	 * Other plugins stay in response and no_update.
 	 *
 	 * Runs the plugin's deactivation hook in a separate PHP process.
 	 *
 	 * @return void
 	 */
 	public function test_deactivation_removes_cached_update_offer(): void {
-		$expected = [
-			''                   => [
+		$this->assertSame(
+			[
 				'response'  => [ 'other/other.php' => '1.0.0' ],
 				'no_update' => [ 'third/third.php' => '3.0.0' ],
 			],
-			'concurrent-refresh' => [
+			$this->run_deactivation_fixture( '' )
+		);
+	}
+
+	/**
+	 * Test: an offer published during the read that supplies the write is kept.
+	 *
+	 * The read still returns the previous row. Writing that row back would roll
+	 * the other plugin from 1.0.1 to 1.0.0.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_keeps_offer_published_during_final_read(): void {
+		$this->assertSame(
+			[
 				'response'  => [ 'other/other.php' => '1.0.1' ],
 				'no_update' => null,
 			],
-		];
+			$this->run_deactivation_fixture( 'final-read' )
+		);
+	}
 
-		foreach ( $expected as $scenario => $offers ) {
-			$output = [];
-			$status = 1;
-			exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/deactivation.php' ) . ' ' . escapeshellarg( $scenario ) . ' 2>&1', $output, $status );
+	/**
+	 * Test: a site_transient_update_plugins filter is not written into storage.
+	 *
+	 * The filter swaps the other plugin's stored 1.0.0 offer for a beta while
+	 * this plugin is still listed, which is what makes deactivation persist it.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_does_not_store_filtered_plugin_offer(): void {
+		$this->assertSame(
+			[
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			$this->run_deactivation_fixture( 'filtered-offer' )
+		);
+	}
 
-			$this->assertSame( 0, $status, implode( "\n", $output ) );
-			$this->assertSame( $offers, json_decode( implode( "\n", $output ), true ), "Scenario '{$scenario}' changed another plugin's cached offer." );
-		}
+	/**
+	 * Test: deactivation does not replace an external object-cache entry.
+	 *
+	 * The cache API cannot replace the entry only when it is unchanged, so the
+	 * stored offers, including this plugin, stay as they were.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_does_not_replace_external_object_cache(): void {
+		$this->assertSame(
+			[
+				'response'  => [
+					'bricks-mcp/bricks-mcp.php' => '99.0.0',
+					'other/other.php'           => '1.0.0',
+				],
+				'no_update' => [
+					'bricks-mcp/bricks-mcp.php' => '2.0.0',
+					'third/third.php'           => '3.0.0',
+				],
+			],
+			$this->run_deactivation_fixture( 'ext-object-cache' )
+		);
+	}
+
+	/**
+	 * Run the deactivation fixture and return the stored update buckets.
+	 *
+	 * @param string $scenario Fixture argument.
+	 * @return array<string, mixed>
+	 */
+	private function run_deactivation_fixture( string $scenario ): array {
+		$output = [];
+		$status = 1;
+		exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/deactivation.php' ) . ' ' . escapeshellarg( $scenario ) . ' 2>&1', $output, $status );
+
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$decoded = json_decode( implode( "\n", $output ), true );
+		$this->assertIsArray( $decoded );
+
+		return $decoded;
 	}
 
 	/**
