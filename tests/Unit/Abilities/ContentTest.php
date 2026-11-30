@@ -297,19 +297,19 @@ final class ContentTest extends TestCase {
 			'Twitter title and toggle updates refused' => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_use_facebook', 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays on and the stored Facebook title still shows on the Twitter card. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 			],
 			// Switching the toggle off here would make Rank Math show the stale "Old tweet" for a title the write refused.
 			'only the Twitter title update refused'    => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays on and the stored Facebook title still shows on the Twitter card. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 			],
 			// A refused clear leaves "Old tweet" stored too, so it must keep the toggle on like a refused title.
 			'Twitter title clear refused'              => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on so it does not show those stored values, so Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays on and the stored Facebook title still shows on the Twitter card. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 				'',
 			],
 		];
@@ -374,6 +374,54 @@ final class ContentTest extends TestCase {
 		$this->assertSame( $stored['rank_math_twitter_title'] ?? $title, get_post_meta( self::POST_ID, 'rank_math_twitter_title', true ) );
 		$this->assertSame( 'Tweet description', get_post_meta( self::POST_ID, 'rank_math_twitter_description', true ) );
 		$this->assertSame( 'on', get_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', true ) );
+	}
+
+	/**
+	 * When the Facebook title and the Twitter title both fail and the Twitter description saves, inheritance stays on, so the stored Facebook title still shows on the Twitter card.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_rank_math_kept_inheritance_names_the_saved_twitter_override(): void {
+		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', 'on' );
+		update_post_meta( self::POST_ID, 'rank_math_facebook_title', 'Old share' );
+		update_post_meta( self::POST_ID, 'rank_math_twitter_title', 'Old tweet' );
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			/**
+			 * @param string               $table        Table name.
+			 * @param array<string, mixed> $data         Column values.
+			 * @param array<string, mixed> $where        Where values.
+			 * @param string[]|string|null $format       Formats.
+			 * @param string[]|string|null $where_format Where formats.
+			 * @return int|false
+			 */
+			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
+				return in_array( $where['meta_key'], [ 'rank_math_facebook_title', 'rank_math_twitter_title' ], true ) ? false : parent::update( $table, $data, $where, $format, $where_format );
+			}
+		};
+
+		$result = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [
+					'ogTitle'            => 'New share',
+					'twitterTitle'       => 'New tweet',
+					'twitterDescription' => 'Tweet description',
+				],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'Old share', get_post_meta( self::POST_ID, 'rank_math_facebook_title', true ) );
+		$this->assertSame( 'Tweet description', get_post_meta( self::POST_ID, 'rank_math_twitter_description', true ) );
+		$this->assertSame( 'on', get_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', true ) );
+		$this->assertStringContainsString( 'inheritance stays on', $result->get_error_message() );
+		$this->assertStringContainsString( 'twitterDescription', $result->get_error_message() );
+		$this->assertStringNotContainsString( 'does not show those stored values', $result->get_error_message() );
 	}
 
 	/**
