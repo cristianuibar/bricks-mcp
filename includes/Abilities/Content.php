@@ -1157,6 +1157,9 @@ final class Content implements Module {
 			)
 		);
 		wp_cache_delete( $post_id, 'post_meta' );
+		if ( $deleted > 0 ) {
+			wp_cache_set_posts_last_changed();
+		}
 
 		return false === $deleted ? false : (int) $deleted;
 	}

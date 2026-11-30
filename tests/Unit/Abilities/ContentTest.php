@@ -1865,4 +1865,97 @@ final class ContentTest extends TestCase {
 		$this->assertSame( [ 'title' => 'Roofing' ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
 	}
 
+	/**
+	 * A Slim SEO delete that removes a row advances the posts cache generation, so a query cached on the old generation misses it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_slim_seo_delete_advances_the_posts_cache_generation(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta( self::POST_ID, 'slim_seo', [ 'title' => 'Roofing' ] );
+		wp_cache_set( 'last_changed', 'generation-1', 'posts' );
+		$posts_with_slim_seo = static function (): array {
+			$generation = (string) wp_cache_get( 'last_changed', 'posts' );
+			$found      = false;
+			$cached     = wp_cache_get( 'has_slim_seo:' . $generation, 'posts', false, $found );
+			if ( $found ) {
+				return $cached;
+			}
+
+			$ids = [];
+			foreach ( $GLOBALS['_bricks_mcp_test_post_meta'] as $post_id => $meta ) {
+				if ( array_key_exists( 'slim_seo', $meta ) ) {
+					$ids[] = (int) $post_id;
+				}
+			}
+			wp_cache_set( 'has_slim_seo:' . $generation, $ids, 'posts' );
+
+			return $ids;
+		};
+
+		$this->assertSame( [ self::POST_ID ], $posts_with_slim_seo() );
+
+		$wpdb            = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			/**
+			 * @param string $query Prepared query.
+			 * @return int
+			 */
+			public function query( string $query ): int|false {
+				return 0;
+			}
+		};
+		$unchanged = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => '' ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $unchanged );
+		$this->assertSame( 'bricks_mcp_seo_changed', $unchanged->get_error_code() );
+		$this->assertSame( 'generation-1', wp_cache_get( 'last_changed', 'posts' ) );
+
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			/**
+			 * @param string $query Prepared query.
+			 * @return false
+			 */
+			public function query( string $query ): int|false {
+				return false;
+			}
+		};
+		$denied = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => '' ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $denied );
+		$this->assertSame( 'bricks_mcp_seo_write_failed', $denied->get_error_code() );
+		$this->assertSame( 'generation-1', wp_cache_get( 'last_changed', 'posts' ) );
+		$this->assertSame( [ self::POST_ID ], $posts_with_slim_seo() );
+
+		$GLOBALS['wpdb'] = $wpdb;
+		$cleared         = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => '' ],
+			]
+		);
+
+		$this->assertIsArray( $cleared );
+		$this->assertNotSame( 'generation-1', wp_cache_get( 'last_changed', 'posts' ) );
+		$this->assertSame( [], $posts_with_slim_seo() );
+		$this->assertSame( [ self::POST_ID ], wp_cache_get( 'has_slim_seo:generation-1', 'posts' ) );
+		$this->assertFalse( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
+	}
+
 }
