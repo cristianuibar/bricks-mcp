@@ -293,7 +293,7 @@ final class CssGuardTest extends TestCase {
 		$limit    = ini_get( 'memory_limit' );
 		self::assertNotFalse( ini_set( 'memory_limit', (string) ( memory_get_usage( true ) + 2097152 ) ) );
 		try {
-			foreach ( [ 'title', 'description', 'ogTitle', 'ogDescription', 'twitterTitle', 'twitterDescription', 'focusKeyword' ] as $field ) {
+			foreach ( [ 'title', 'description', 'ogTitle', 'ogDescription' ] as $field ) {
 				foreach ( [ 'array' => [ $field => $html ], 'object' => (object) [ $field => $html ] ] as $shape => $seo ) {
 					$result                      = $ability->execute( [ 'postId' => 42, 'seo' => $seo ] );
 					$results[ "$shape $field" ]  = $result instanceof WP_Error ? $result->get_error_data() : $result;

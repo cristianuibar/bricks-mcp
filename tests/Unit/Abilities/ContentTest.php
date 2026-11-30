@@ -2103,17 +2103,17 @@ final class ContentTest extends TestCase {
 		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		add_filter( 'sanitize_text_field', static fn( string $text ): string => html_entity_decode( $text, ENT_QUOTES | ENT_HTML5 ) );
+		$input = [
+			'postId' => self::POST_ID,
+			'seo'    => [
+				'twitterTitle' => '&lt;span style=&quot;color:red&quot;&gt;T&lt;/span&gt;',
+				'description'  => 'A roof that lasts',
+			],
+		];
 
-		$result = $this->call(
-			'bricks-mcp/update-seo',
-			[
-				'postId' => self::POST_ID,
-				'seo'    => [
-					'twitterTitle' => '&lt;span style=&quot;color:red&quot;&gt;T&lt;/span&gt;',
-					'description'  => 'A roof that lasts',
-				],
-			]
-		);
+		$this->assertSame( true, ( new \BricksMCP\Safety\CssGuard() )->check( true, $input, 'bricks-mcp/update-seo' ) );
+
+		$result = $this->call( 'bricks-mcp/update-seo', $input );
 
 		$this->assertIsArray( $result );
 		$this->assertSame( [ 'twitterTitle' ], $result['unsupported'] );

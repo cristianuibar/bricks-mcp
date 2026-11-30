@@ -781,6 +781,15 @@ final class Content implements Module {
 	}
 
 	/**
+	 * SEO text fields the active source stores.
+	 *
+	 * @return string[]
+	 */
+	public function stored_seo_text_fields(): array {
+		return array_values( array_intersect( self::SEO_TEXT_FIELDS, $this->supported_seo_fields( $this->detect_seo_source() ) ) );
+	}
+
+	/**
 	 * Fields a source can store.
 	 *
 	 * @param string $source SEO source.
