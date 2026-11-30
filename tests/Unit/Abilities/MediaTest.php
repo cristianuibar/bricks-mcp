@@ -938,6 +938,65 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * A duplicate import of an attachment whose legacy URL is an array reports no profile URL and does not rewrite it.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_duplicate_does_not_report_array_legacy_url(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$legacy_url                        = [ 'https://unsplash.com/@pat' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'         => 'dup_99',
+				'_unsplash_photographer'     => [ 'Pat' ],
+				'_unsplash_photographer_url' => $legacy_url,
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = [ 42 ];
+		$uploads                                      = 0;
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( &$uploads ): array {
+					++$uploads;
+
+					return [ 'id' => 999 ];
+				},
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat Lee',
+						'links' => [ 'html' => 'https://unsplash.com/@patlee' ],
+					],
+				]
+			),
+		];
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertTrue( $result['duplicate'] );
+		$this->assertNull( $result['photographer'] );
+		$this->assertNull( $result['photographerUrl'] );
+		$this->assertSame( 0, $uploads );
+		$this->assertSame( $legacy_url, get_post_meta( 42, '_unsplash_photographer_url', true ) );
+		$this->assertSame( [ 'Pat' ], get_post_meta( 42, '_unsplash_photographer', true ) );
+		$this->assertSame( '', get_post_meta( 42, '_unsplash_credit', true ) );
+	}
+
+	/**
 	 * A target draft whose author changes while a retry waits on Unsplash, so the caller can no longer edit it, does not
 	 * get the attachment: here another editor completes the repair meanwhile and the retry receives {} (#427).
 	 *

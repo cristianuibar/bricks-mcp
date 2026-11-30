@@ -1325,7 +1325,8 @@ final class Media implements Module {
 	 * @return array{name: string, url: string}|null Null when no credit is saved.
 	 */
 	private function saved_unsplash_credit( int $attachment_id ): ?array {
-		$credit = json_decode( (string) get_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, true ), true );
+		$stored = get_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, true );
+		$credit = is_string( $stored ) ? json_decode( $stored, true ) : null;
 		if ( is_array( $credit ) && isset( $credit['name'], $credit['url'] ) && is_string( $credit['name'] ) && is_string( $credit['url'] ) && '' !== $credit['url'] ) {
 			return [
 				'name' => $credit['name'],
@@ -1335,10 +1336,11 @@ final class Media implements Module {
 
 		// Earlier releases saved the URL row last, so it completes their credit. This release writes that row only after
 		// the combined row, so without the combined row the separate rows are from an earlier release.
-		$url = (string) get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+		$url  = get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true );
+		$name = get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true );
 
-		return '' !== $url ? [
-			'name' => (string) get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_META_KEY, true ),
+		return is_string( $url ) && '' !== $url ? [
+			'name' => is_string( $name ) ? $name : '',
 			'url'  => $url,
 		] : null;
 	}
@@ -1353,7 +1355,7 @@ final class Media implements Module {
 		// An attachment without a saved credit lacks its attribution. This import names its
 		// upload unsplash-<photoId>, which WordPress stores with the upload itself: such an upload is an unfinished
 		// import even if its pending mark failed. Releases before stored attribution kept the Unsplash file name.
-		if ( null !== $this->saved_unsplash_credit( $attachment_id ) ) {
+		if ( null !== $this->saved_unsplash_credit( $attachment_id ) || is_array( get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) ) ) {
 			return 'credited';
 		}
 
