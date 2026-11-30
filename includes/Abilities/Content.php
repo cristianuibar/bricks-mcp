@@ -717,11 +717,15 @@ final class Content implements Module {
 					: sprintf( 'Clear %1$s by sending each as null and keep %2$s as %3$s', implode( ', ', $clear ), self::BRICKS_ROBOTS_SETTING, wp_json_encode( array_values( $robots ) ) );
 			}
 
+			$fix = array() !== $robots && array() === $blocking
+				? sprintf( '%1$s. Suggest disabling Bricks SEO output (%2$s) only when another source already emits the directive; otherwise disabling it removes the stored directive from the page.', $fix, $switch )
+				: sprintf( '%1$s, or ask the site owner to %2$s.', $fix, $turn_off );
+
 			$warnings[] = $this->seo_warning(
 				array() !== $blocking ? 'error' : 'warning',
 				'bricks_' . $output['type'] . '_stale_values',
 				$message,
-				sprintf( '%1$s, or ask the site owner to %2$s.', $fix, $turn_off )
+				$fix
 			) + [ 'staleValues' => $stale ];
 		}
 

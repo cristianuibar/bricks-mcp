@@ -2088,7 +2088,7 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * A second audit keeps a nosnippet that blocks nothing and points at turning Bricks SEO off.
+	 * A second audit keeps a nosnippet that blocks nothing, and suggests disabling Bricks SEO only when another source already emits it.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
