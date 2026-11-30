@@ -166,13 +166,15 @@ npm start
 
 `.wp-env.json` starts WordPress 7.1 with PHP 8.2, installs `mcp-adapter` 0.7.2 from WordPress.org, maps `mu-plugins/`, writes the WordPress debug log to `logs/debug.log` (`logs/.htaccess` keeps it from being served over HTTP) and activates both plugins. Local site: http://localhost:8888 (admin / password).
 
-If `logs/debug.log` is a directory, an older file mount left it there and PHP cannot create the log file. Move the directory aside, with `sudo` when root owns it:
+If `logs/` is root-owned, or `logs/debug.log` is a directory, an older file mount left it that way and PHP cannot create the log file. Make `logs/` writable by your user, move a `debug.log` directory aside, and start again:
 
 ```bash
-mv logs/debug.log logs/debug.log.dir
+sudo chown -R "$USER": logs
+if [ -d logs/debug.log ]; then mv logs/debug.log logs/debug.log.dir; fi
+npm start
 ```
 
-Then run `npm start` again. WordPress creates `logs/debug.log` as a file.
+After the first log entry, `logs/debug.log` is a file you can read. If it is missing or still a directory, `logs/` is not writable by the user running WordPress.
 
 Bricks is a paid theme and is not in the repository. Add it with a `.wp-env.override.json` next to `.wp-env.json` that points to a local copy:
 
