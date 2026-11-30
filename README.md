@@ -126,7 +126,7 @@ Version 2.0 is a breaking change.
 |---|---|
 | `content` read page elements | `bricks/get-page-elements` |
 | `get_site_info` | `bricks/get-system-information` |
-| `get_builder_guide` | `bricks/start-here`, `bricks/get-builder-guide`, `bricks-mcp/get-guide` |
+| `get_builder_guide` | `bricks/start-here`, `bricks/get-builder-guide`, resource `bricks-mcp://guide` (ability `bricks-mcp/get-guide`) |
 | `wordpress` | `bricks/find-post` |
 | `bricks` enable or disable the editor | `bricks-mcp/set-editor-mode` |
 | `bricks` global settings | `bricks/get-global-settings`, `bricks/set-global-settings` |
@@ -153,7 +153,7 @@ Version 2.0 is a breaking change.
 | `font` | `bricks-mcp/list-adobe-fonts`, `bricks-mcp/update-font-settings` |
 | `code` page CSS and scripts | `bricks/set-page-settings` with `customCss`, `customScriptsHeader`, `customScriptsBodyHeader` or `customScriptsBodyFooter` |
 
-Abilities do not appear one by one in your client's tool list. The adapter's default server, `mcp-adapter-default-server` at `/wp-json/mcp/mcp-adapter-default-server`, lists three tools: call `mcp-adapter-discover-abilities` for the live list of abilities, including `bricks/get-page-elements` and the other `bricks/*` abilities, `mcp-adapter-get-ability-info` for an ability's inputs and `mcp-adapter-execute-ability` to run it. A `bricks/*` ability is listed only when it is enabled under Bricks > Settings > AI.
+Abilities do not appear one by one in your client's tool list. The adapter's default server, `mcp-adapter-default-server` at `/wp-json/mcp/mcp-adapter-default-server`, lists three tools: call `mcp-adapter-discover-abilities` for the live list of abilities, including `bricks/get-page-elements` and the other `bricks/*` abilities, `mcp-adapter-get-ability-info` for an ability's inputs and `mcp-adapter-execute-ability` to run it. A `bricks/*` ability is listed only when it is enabled under Bricks > Settings > AI. `mcp-adapter-discover-abilities` does not list `bricks-mcp/get-guide`. Open the resource `bricks-mcp://guide`, or call `mcp-adapter-get-ability-info` or `mcp-adapter-execute-ability` with `bricks-mcp/get-guide`.
 
 ## Local development
 
