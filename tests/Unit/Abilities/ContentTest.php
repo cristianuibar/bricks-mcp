@@ -926,11 +926,12 @@ final class ContentTest extends TestCase {
 		$this->assertStringStartsWith( 'Clear metaDescription by sending each as null and send metaRobots as ["nosnippet"] with bricks/set-page-settings, which drops noindex, none and keeps the other robots directives, ', $mixed['fix'] );
 		$this->assertStringStartsWith( 'Clear metaRobots with bricks/set-page-settings by sending each as null, ', $blocking_only['fix'] );
 		$this->assertSame( 'error', $upper['severity'] );
-		$this->assertStringContainsString( 'Its robots tag says NOINDEX whatever the SEO plugin says', $upper['message'] );
+		$this->assertStringContainsString( 'published page head decides what is live', $upper['message'] );
+		$this->assertStringContainsString( 'If that output is live, its robots tag says NOINDEX', $upper['message'] );
 		$this->assertStringStartsWith( 'Send metaRobots as ["nosnippet"] with bricks/set-page-settings, which drops NOINDEX and keeps the other robots directives, ', $upper['fix'] );
 		$this->assertStringContainsString( 'crawlers may drop the page', $mixed['message'] );
 		$this->assertSame( 'error', $nofollow['severity'] );
-		$this->assertSame( 'The Bricks page settings of this post still hold metaRobots, which Bricks prints next to SEOPress. Its robots tag says nofollow whatever the SEO plugin says, so crawlers may not follow the links on the page.', $nofollow['message'] );
+		$this->assertSame( 'The Bricks page settings of this post still hold metaRobots. These settings indicate possible output next to SEOPress; the published page head decides what is live. If that output is live, its robots tag says nofollow and crawlers may not follow the links on the page.', $nofollow['message'] );
 	}
 
 	/**
@@ -954,6 +955,9 @@ final class ContentTest extends TestCase {
 
 		$this->assertSame( [ 'bricks_seo_output', 'bricks_seo_stale_values', 'bricks_opengraph_output' ], array_column( $read['audit']['warnings'], 'type' ) );
 		$this->assertSame( 'error', $read['audit']['warnings'][1]['severity'] );
+		$this->assertStringContainsString( 'published page head decides what is live', $read['audit']['warnings'][0]['message'] );
+		$this->assertStringContainsString( 'published page head decides what is live', $read['audit']['warnings'][1]['message'] );
+		$this->assertStringNotContainsString( 'whatever the SEO plugin says', $read['audit']['warnings'][1]['message'] );
 		$this->assertStringContainsString( 'bricks/frontend/disable_seo', $read['audit']['warnings'][0]['fix'] );
 	}
 

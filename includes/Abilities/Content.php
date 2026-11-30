@@ -673,7 +673,7 @@ final class Content implements Module {
 				'warning',
 				'bricks_' . $output['type'] . '_output',
 				/* translators: 1: SEO or Open Graph, 2: SEO plugin name */
-				sprintf( __( 'Bricks still prints its own %1$s tags next to %2$s, so the page can carry two sets.', 'bricks-mcp' ), $output['kind'], $source ),
+				sprintf( __( 'Bricks settings allow its own %1$s tags next to %2$s, so the page may carry two sets. The published page head decides what is live.', 'bricks-mcp' ), $output['kind'], $source ),
 				sprintf( 'Ask the site owner to %1$s. bricks-mcp never changes global Bricks settings. A %2$s filter that turns the output off only answers on a page request, so this check reads the setting alone; confirm such a filter in the published page head.', $turn_off, $output['filter'] )
 			);
 
@@ -689,7 +689,7 @@ final class Content implements Module {
 			$blocking = array_values( array_filter( $robots, static fn( string $directive ): bool => in_array( strtolower( trim( $directive ) ), self::ROBOTS_BLOCKING_DIRECTIVES, true ) ) );
 			$kept     = array_values( array_diff( $robots, $blocking ) );
 			/* translators: 1: Bricks page setting keys, 2: SEO plugin name */
-			$message = sprintf( __( 'The Bricks page settings of this post still hold %1$s, which Bricks prints next to %2$s.', 'bricks-mcp' ), $keys, $source );
+			$message = sprintf( __( 'The Bricks page settings of this post still hold %1$s. These settings indicate possible output next to %2$s; the published page head decides what is live.', 'bricks-mcp' ), $keys, $source );
 			$fix     = sprintf( 'Clear %1$s with bricks/set-page-settings by sending each as null', $keys );
 
 			// Only noindex and none drop the page; nofollow alone keeps it indexed and stops crawlers following its links.
@@ -697,10 +697,10 @@ final class Content implements Module {
 
 			if ( array() !== $deindexing ) {
 				/* translators: %s: robots directives */
-				$message .= ' ' . sprintf( __( 'Its robots tag says %s whatever the SEO plugin says, so crawlers may drop the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
+				$message .= ' ' . sprintf( __( 'If that output is live, its robots tag says %s and crawlers may drop the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
 			} elseif ( array() !== $blocking ) {
 				/* translators: %s: robots directives */
-				$message .= ' ' . sprintf( __( 'Its robots tag says %s whatever the SEO plugin says, so crawlers may not follow the links on the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
+				$message .= ' ' . sprintf( __( 'If that output is live, its robots tag says %s and crawlers may not follow the links on the page.', 'bricks-mcp' ), implode( ', ', $blocking ) );
 			}
 
 			// Clearing the whole robots setting would also drop directives such as nosnippet that block nothing.
