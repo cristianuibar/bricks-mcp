@@ -384,6 +384,47 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * An icon whose aria-labelledby points to an empty or missing element was reported clean (#664).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_names_a_link_only_when_it_points_to_an_element_with_text(): void {
+		$labelled = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$caption  = $this->element( 'cap003', 'div', [ '_cssId' => 'cart-caption' ] );
+
+		$caption['children'] = [ 'txt003' ];
+		$this->fake_elements(
+			[
+				$this->element( 'cap001', 'text-basic', [ '_cssId' => 'account-caption', 'text' => ' <span></span> ' ] ),
+				$this->element( 'cap002', 'heading', [ 'text' => 'Contul meu' ] ),
+				$caption,
+				$this->element( 'txt003', 'text-basic', [ 'text' => 'Coș' ] ),
+				$this->element( 'cap004', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => 'search-caption' ], [ 'name' => 'aria-label', 'value' => 'Caută' ] ] ] ),
+				$labelled( 'icon01', 'account-caption' ),
+				$labelled( 'icon02', 'missing-caption' ),
+				$labelled( 'icon03', 'brxe-cap002' ),
+				$labelled( 'icon04', 'cart-caption' ),
+				$labelled( 'icon05', 'missing-caption  search-caption' ),
+				$labelled( 'icon06', 'brxe-cap003' ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06' ] ], $this->ids_by_type( $report ) );
+	}
+
+	/**
 	 * Buttons whose link.url is "#" were reported clean (#656).
 	 *
 	 * @return void

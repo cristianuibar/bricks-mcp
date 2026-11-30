@@ -44,7 +44,7 @@ final class Quality implements Module {
 
 	private const LINK_ELEMENTS = [ 'icon', 'image', 'button', 'text-link' ];
 
-	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'aria-labelledby', 'title' ];
+	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'title' ];
 
 	// Group 1 is the host, so a message prints only domain characters from the stored text.
 	private const DOMAIN_PATTERN = '/^(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?::\d{1,5})?(?:[\/?#]\S*)?\z/i';
@@ -597,6 +597,7 @@ final class Quality implements Module {
 	private function lint_elements( array $elements, array $context ): array {
 		$ids     = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
 		$anchors = $this->anchor_ids( $elements );
+		$labels  = $this->label_ids( $elements );
 		$issues  = [];
 
 		foreach ( $elements as $element ) {
@@ -613,7 +614,7 @@ final class Quality implements Module {
 				$this->lint_class_references( $id, $settings, $context['classIds'] ),
 				$this->lint_breakpoint_keys( $id, $settings, $context ),
 				$this->lint_mobile_padding( $id, $name, $settings, $context['breakpoints'] ),
-				$this->lint_link_name( $id, $name, $settings ),
+				$this->lint_link_name( $id, $name, $settings, $labels ),
 				$this->lint_placeholder_link( $id, $name, $settings ),
 				$this->lint_dangling_fragment( $id, $name, $settings, $anchors ),
 				$this->lint_logo_text( $id, $name, $settings )
@@ -946,12 +947,13 @@ final class Quality implements Module {
 	 * @param string               $id       Element ID.
 	 * @param string               $name     Element type.
 	 * @param array<string, mixed> $settings Element settings.
+	 * @param array<string, int>   $labels   HTML ids of elements that render a name, as keys.
 	 * @return array<int, array<string, mixed>>
 	 */
-	private function lint_link_name( string $id, string $name, array $settings ): array {
+	private function lint_link_name( string $id, string $name, array $settings, array $labels ): array {
 		$link = $this->link_of( $name, $settings );
 
-		if ( null === $link || $this->has_link_name( $settings, $link ) ) {
+		if ( null === $link || $this->has_link_name( $settings, $link, $labels ) ) {
 			return [];
 		}
 
@@ -1111,6 +1113,71 @@ final class Quality implements Module {
 	}
 
 	/**
+	 * HTML ids of elements that render a name through their text, image alt, aria-label, title or a descendant.
+	 *
+	 * @param array<int, array<string, mixed>> $elements Elements of the page.
+	 * @return array<string, int>
+	 */
+	private function label_ids( array $elements ): array {
+		$by_id = [];
+
+		foreach ( $elements as $element ) {
+			if ( is_scalar( $element['id'] ?? null ) ) {
+				$by_id[ (string) $element['id'] ] = $element;
+			}
+		}
+
+		$named  = [];
+		$labels = [];
+
+		foreach ( $elements as $element ) {
+			if ( $this->renders_name( $element, $by_id, $named ) ) {
+				$labels = array_merge( $labels, array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ) );
+			}
+		}
+
+		return array_flip( $labels );
+	}
+
+	/**
+	 * Whether an element or one of its descendants renders text an aria-labelledby can use.
+	 *
+	 * @param array<string, mixed>                $element Element row.
+	 * @param array<string, array<string, mixed>> $by_id   Elements by ID.
+	 * @param array<string, bool>                 $named   Results by element ID, false while a check is running.
+	 * @return bool
+	 */
+	private function renders_name( array $element, array $by_id, array &$named ): bool {
+		$key = is_scalar( $element['id'] ?? null ) ? (string) $element['id'] : null;
+
+		if ( null !== $key && isset( $named[ $key ] ) ) {
+			return $named[ $key ];
+		}
+
+		if ( null !== $key ) {
+			$named[ $key ] = false;
+		}
+
+		$settings = $this->settings_of( $element );
+		$text     = is_string( $settings['text'] ?? null ) ? $settings['text'] : '';
+		$result   = '' !== trim( wp_strip_all_tags( $text ) ) || ( 'image' === ( $element['name'] ?? null ) && '' !== $this->image_alt( $settings ) ) || $this->has_link_name( $settings, [], [] );
+
+		foreach ( (array) ( $element['children'] ?? [] ) as $child ) {
+			if ( $result ) {
+				break;
+			}
+
+			$result = is_scalar( $child ) && isset( $by_id[ (string) $child ] ) && $this->renders_name( $by_id[ (string) $child ], $by_id, $named );
+		}
+
+		if ( null !== $key ) {
+			$named[ $key ] = $result;
+		}
+
+		return $result;
+	}
+
+	/**
 	 * Link settings of an element that renders a link; null when it renders none.
 	 *
 	 * An image stores the link target in link (lightbox, media, attachment or url) and the URL in url.
@@ -1132,13 +1199,14 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether an aria-label or title names the element or its link.
+	 * Whether an aria-label, title or an aria-labelledby that points to a named element names the element or its link.
 	 *
 	 * @param array<string, mixed> $settings Element settings.
 	 * @param array<string, mixed> $link     Link settings.
+	 * @param array<string, int>   $labels   HTML ids of elements that render a name, as keys.
 	 * @return bool
 	 */
-	private function has_link_name( array $settings, array $link ): bool {
+	private function has_link_name( array $settings, array $link, array $labels ): bool {
 		foreach ( [ $settings, $link ] as $source ) {
 			foreach ( [ 'ariaLabel', 'title' ] as $key ) {
 				if ( is_string( $source[ $key ] ?? null ) && '' !== trim( $source[ $key ] ) ) {
@@ -1148,7 +1216,19 @@ final class Quality implements Module {
 		}
 
 		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
-			if ( is_array( $attribute ) && in_array( strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ), self::LINK_NAME_ATTRIBUTES, true ) && '' !== trim( (string) ( $attribute['value'] ?? '' ) ) ) {
+			if ( ! is_array( $attribute ) ) {
+				continue;
+			}
+
+			$attribute_name = strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) );
+			$value          = trim( (string) ( $attribute['value'] ?? '' ) );
+
+			if ( in_array( $attribute_name, self::LINK_NAME_ATTRIBUTES, true ) && '' !== $value ) {
+				return true;
+			}
+
+			// The browser ignores an id the page does not render or an element without text, so the link stays nameless.
+			if ( 'aria-labelledby' === $attribute_name && [] !== array_intersect_key( $labels, array_flip( preg_split( '/\s+/', $value, -1, PREG_SPLIT_NO_EMPTY ) ) ) ) {
 				return true;
 			}
 		}
