@@ -297,19 +297,19 @@ final class ContentTest extends TestCase {
 			'Twitter title and toggle updates refused' => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_use_facebook', 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays on and the stored Facebook title still shows on the Twitter card. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 			],
 			// Switching the toggle off here would make Rank Math show the stale "Old tweet" for a title the write refused.
 			'only the Twitter title update refused'    => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays on and the stored Facebook title still shows on the Twitter card. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 			],
 			// A refused clear leaves "Old tweet" stored too, so it must keep the toggle on like a refused title.
 			'Twitter title clear refused'              => [
 				[ 'rank_math_twitter_title' => 'Old tweet' ],
 				[ 'rank_math_twitter_title' ],
-				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays on and the stored Facebook title still shows on the Twitter card. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
+				"The database did not save twitterTitle, so those fields keep their stored values. Rank Math's use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved twitterDescription. Re-read the SEO before retrying.",
 				'',
 			],
 		];
@@ -377,7 +377,7 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * When the Facebook title and the Twitter title both fail and the Twitter description saves, inheritance stays on, so the stored Facebook title still shows on the Twitter card.
+	 * When the Facebook title and the Twitter title both fail and the Twitter description saves, inheritance stays enabled and the error names that saved override.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -419,8 +419,9 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'Old share', get_post_meta( self::POST_ID, 'rank_math_facebook_title', true ) );
 		$this->assertSame( 'Tweet description', get_post_meta( self::POST_ID, 'rank_math_twitter_description', true ) );
 		$this->assertSame( 'on', get_post_meta( self::POST_ID, 'rank_math_twitter_use_facebook', true ) );
-		$this->assertStringContainsString( 'inheritance stays on', $result->get_error_message() );
+		$this->assertStringContainsString( 'inheritance stays enabled', $result->get_error_message() );
 		$this->assertStringContainsString( 'twitterDescription', $result->get_error_message() );
+		$this->assertStringNotContainsString( 'Facebook title', $result->get_error_message() );
 		$this->assertStringNotContainsString( 'does not show those stored values', $result->get_error_message() );
 	}
 

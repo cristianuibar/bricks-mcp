@@ -970,7 +970,7 @@ final class Content implements Module {
 
 		if ( array() !== $ignored && $kept_on ) {
 			/* translators: %s: comma-separated SEO field names */
-			$messages[] = sprintf( __( 'Rank Math\'s use-Facebook toggle was left on, so inheritance stays on and the stored Facebook title still shows on the Twitter card. Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
+			$messages[] = sprintf( __( 'Rank Math\'s use-Facebook toggle was left on, so inheritance stays enabled. Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
 		} elseif ( array() !== $ignored ) {
 			/* translators: %s: comma-separated SEO field names */
 			$messages[] = sprintf( __( 'The database did not switch off Rank Math\'s use-Facebook toggle, so Rank Math ignores the saved %s.', 'bricks-mcp' ), implode( ', ', $ignored ) );
