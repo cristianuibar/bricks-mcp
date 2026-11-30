@@ -1997,4 +1997,26 @@ final class ContentTest extends TestCase {
 		$this->assertFalse( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
 	}
 
+	/**
+	 * A second audit keeps a nosnippet that blocks nothing and points at turning Bricks SEO off.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_stale_nosnippet_only_is_kept(): void {
+		eval( 'function seopress_init() {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin function in this separate test process only.
+		update_option( 'bricks_global_settings', [ 'disableOpenGraph' => true ] );
+		update_post_meta( self::POST_ID, '_bricks_page_settings', [ 'metaRobots' => [ 'nosnippet' ] ] );
+
+		$stale = $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'][1];
+
+		$this->assertSame( 'bricks_seo_stale_values', $stale['type'] );
+		$this->assertSame( 'warning', $stale['severity'] );
+		$this->assertStringStartsWith( 'Keep metaRobots as ["nosnippet"]', $stale['fix'] );
+		$this->assertStringContainsString( 'disableSeo', $stale['fix'] );
+		$this->assertStringNotContainsString( 'null', $stale['fix'] );
+	}
+
 }

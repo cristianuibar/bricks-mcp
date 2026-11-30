@@ -708,6 +708,11 @@ final class Content implements Module {
 				$clear = array_diff( array_keys( $stale ), [ self::BRICKS_ROBOTS_SETTING ] );
 				$fix   = sprintf( 'send %1$s as %2$s with bricks/set-page-settings, which drops %3$s and keeps the other robots directives', self::BRICKS_ROBOTS_SETTING, wp_json_encode( $kept ), implode( ', ', $blocking ) );
 				$fix   = array() === $clear ? ucfirst( $fix ) : sprintf( 'Clear %1$s by sending each as null and %2$s', implode( ', ', $clear ), $fix );
+			} elseif ( array() !== $robots && array() === $blocking ) {
+				$clear = array_diff( array_keys( $stale ), [ self::BRICKS_ROBOTS_SETTING ] );
+				$fix   = array() === $clear
+					? sprintf( 'Keep %1$s as %2$s', self::BRICKS_ROBOTS_SETTING, wp_json_encode( array_values( $robots ) ) )
+					: sprintf( 'Clear %1$s by sending each as null and keep %2$s as %3$s', implode( ', ', $clear ), self::BRICKS_ROBOTS_SETTING, wp_json_encode( array_values( $robots ) ) );
 			}
 
 			$warnings[] = $this->seo_warning(
