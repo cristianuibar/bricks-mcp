@@ -117,6 +117,12 @@ namespace BricksMCP\Abilities {
 
 				return false;
 			}
+			if ( ! empty( $prev_value ) ) {
+				$meta = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
+				if ( ! array_key_exists( $key, $meta ) || (string) maybe_serialize( $meta[ $key ] ) !== (string) maybe_serialize( $prev_value ) ) {
+					return false;
+				}
+			}
 
 			return \update_post_meta( $post_id, $key, $value, $prev_value );
 		}
