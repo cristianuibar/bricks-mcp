@@ -1022,6 +1022,35 @@ final class MediaTest extends TestCase {
 	/**
 	 * @return void
 	 */
+	public function test_import_unsplash_provisional_attachment_is_not_returned_without_read_access(): void {
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+				'post_title'  => 'Private mountain',
+			],
+			[
+				'_unsplash_photo_id'            => 'dup_99',
+				'_unsplash_attribution_pending' => '1',
+				'_unsplash_credit'              => (string) wp_json_encode(
+					[
+						'name' => '',
+						'url'  => 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral',
+					],
+					JSON_UNESCAPED_SLASHES
+				),
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']             = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] = false;
+
+		$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		unset( $GLOBALS['_bricks_mcp_test_object_caps']['read_post'][42] );
+	}
+
 	public function test_import_unsplash_provisional_attachment_is_reused_when_refresh_is_unavailable(): void {
 		$profile = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
 		$credit  = [

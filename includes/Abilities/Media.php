@@ -251,7 +251,7 @@ final class Media implements Module {
 		$api_key = $this->get_unsplash_api_key();
 		if ( '' === $api_key ) {
 			$stored_credit = null !== $existing_id ? $this->saved_unsplash_credit( $existing_id ) : null;
-			if ( null !== $existing_id && $pending && null !== $stored_credit && '' === $stored_credit['name'] ) {
+			if ( null !== $existing_id && $pending && null !== $stored_credit && '' === $stored_credit['name'] && current_user_can( 'read_post', $existing_id ) ) {
 				return $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id );
 			}
 
@@ -352,8 +352,9 @@ final class Media implements Module {
 				true
 			);
 			$reusable            = null !== $existing_id
-				&& ( ! $pending || ( $refresh_unavailable && null !== $stored_credit && '' === $stored_credit['name'] ) )
-				&& ( current_user_can( 'edit_post', $existing_id ) || current_user_can( 'read_post', $existing_id ) );
+				&& ( $pending
+					? $refresh_unavailable && null !== $stored_credit && '' === $stored_credit['name'] && current_user_can( 'read_post', $existing_id )
+					: current_user_can( 'edit_post', $existing_id ) || current_user_can( 'read_post', $existing_id ) );
 
 			return $reusable ? $this->reuse_existing_attachment( $existing_id, $photo_id, $post_id ) : $photo;
 		}
