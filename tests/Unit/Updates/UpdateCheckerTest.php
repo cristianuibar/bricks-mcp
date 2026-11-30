@@ -692,6 +692,73 @@ final class UpdateCheckerTest extends TestCase {
 		$this->assertFalse( get_option( '_site_transient_update_plugins', false ) );
 	}
 
+	public function test_deactivation_keeps_other_offers_when_only_a_no_update_entry_remains(): void {
+		$basename    = 'bricks-mcp/bricks-mcp.php';
+		$previous    = $GLOBALS['wpdb'];
+		$using_cache = wp_using_ext_object_cache();
+		wp_using_ext_object_cache( false );
+		set_site_transient(
+			'update_plugins',
+			(object) [
+				'response'  => [
+					$basename         => (object) [
+						'new_version' => '99.0.0',
+						'package'     => 'https://github.com/cristianuibar/bricks-mcp/releases/download/v99.0.0/bricks-mcp.zip',
+					],
+					'other/other.php' => (object) [
+						'new_version' => '1.0.0',
+						'package'     => 'https://downloads.wordpress.org/plugin/other.1.0.0.zip',
+					],
+				],
+				'no_update' => [
+					$basename         => (object) [ 'new_version' => '2.0.0' ],
+					'third/third.php' => (object) [ 'new_version' => '3.0.0' ],
+				],
+			]
+		);
+		$races = new class() extends \wpdb {
+			public int $attempts = 0;
+
+			public function query( string $query ): int|false {
+				if ( $this->attempts < 3 && str_contains( $query, 'UPDATE' ) && str_contains( $query, '_site_transient_update_plugins' ) ) {
+					++$this->attempts;
+					$stored = $GLOBALS['_bricks_mcp_test_options']['_site_transient_update_plugins'];
+					if ( 3 === $this->attempts ) {
+						unset( $stored->response['bricks-mcp/bricks-mcp.php'] );
+					} else {
+						$stored->response['other/other.php']->new_version = '1.0.' . $this->attempts;
+					}
+
+					return 0;
+				}
+
+				return parent::query( $query );
+			}
+		};
+		$GLOBALS['wpdb'] = $races;
+
+		try {
+			UpdateChecker::forget_update_offer();
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+			wp_using_ext_object_cache( $using_cache );
+		}
+
+		$stored = get_option( '_site_transient_update_plugins', false );
+
+		$this->assertSame( 3, $races->attempts );
+		$this->assertIsObject( $stored );
+		$this->assertSame( [ 'other/other.php' ], array_keys( (array) $stored->response ) );
+		$this->assertSame( '1.0.2', $stored->response['other/other.php']->new_version );
+		$this->assertSame(
+			[
+				'bricks-mcp/bricks-mcp.php' => '2.0.0',
+				'third/third.php'           => '3.0.0',
+			],
+			array_map( static fn( object $offer ): string => $offer->new_version, (array) $stored->no_update )
+		);
+	}
+
 	/**
 	 * Test: a persistent object cache cannot compare and swap, so an offer for
 	 * this plugin clears the whole update list. Other plugins stay when this

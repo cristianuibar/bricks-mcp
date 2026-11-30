@@ -480,7 +480,7 @@ final class UpdateChecker {
 		}
 
 		$updates = maybe_unserialize( $raw );
-		if ( self::drop_cached_plugin_entries( $updates ) ) {
+		if ( self::cached_update_offers_plugin( $updates ) ) {
 			delete_site_transient( 'update_plugins' );
 		}
 	}
