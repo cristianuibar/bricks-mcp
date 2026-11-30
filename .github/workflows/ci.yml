@@ -44,7 +44,18 @@ jobs:
           else
             BASE="$(git rev-parse HEAD~1)"
           fi
-          mapfile -t FILES < <(git diff --name-only --diff-filter=ACMRTUXB "$BASE" "${{ github.sha }}" | grep '\.php$' | grep -vE '^(vendor|tests)/' || true)
+          mapfile -d '' -t CHANGED < <(git diff -z --name-only --diff-filter=ACMRTUXB "$BASE" "${{ github.sha }}")
+          FILES=()
+          for path in "${CHANGED[@]}"; do
+            case "$path" in
+              *.php) ;;
+              *) continue ;;
+            esac
+            case "$path" in
+              vendor/*|tests/*) continue ;;
+            esac
+            FILES+=("$path")
+          done
           if [ ${#FILES[@]} -eq 0 ]; then
             echo "No PHP files changed — PHPCS skipped"
             exit 0

@@ -66,7 +66,6 @@ jobs:
         run: php -d memory_limit=512M vendor/bin/phpcs -n
 
       - name: Run unit tests
-        if: hashFiles('phpunit-unit.xml') != ''
         run: php vendor/bin/phpunit -c phpunit-unit.xml
 
   release:
@@ -93,10 +92,7 @@ jobs:
           grep 'Stable tag:' readme.txt | head -1
 
       - name: Build plugin ZIP
-        run: |
-          mkdir -p build/bricks-mcp
-          rsync -a --exclude-from=.github/release-excludes.txt ./ build/bricks-mcp/
-          cd build && zip -r "bricks-mcp.zip" bricks-mcp/
+        run: bash .github/scripts/build-release-zip.sh build
 
       - name: Generate SHA-256 checksum
         run: |

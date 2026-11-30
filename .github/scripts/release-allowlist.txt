@@ -1,0 +1,7 @@
+bricks-mcp.php
+uninstall.php
+includes
+assets
+languages
+readme.txt
+LICENSE

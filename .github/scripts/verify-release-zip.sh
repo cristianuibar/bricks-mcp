@@ -2,14 +2,39 @@
 set -euo pipefail
 
 ZIP="${1:?Usage: verify-release-zip.sh <zip>}"
-EXCLUDES="$(cd "$(dirname "$0")/.." && pwd)/release-excludes.txt"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/release-paths.sh"
+release_load_allowlist "${SCRIPT_DIR}/release-allowlist.txt"
 
 ENTRIES="$(unzip -Z1 "$ZIP")"
 
-OUTSIDE="$(grep -v '^bricks-mcp/' <<<"$ENTRIES" || true)"
-if [ -n "$OUTSIDE" ]; then
-	echo "ZIP entries outside bricks-mcp/:" >&2
-	echo "$OUTSIDE" >&2
+outside=()
+while IFS= read -r path; do
+	[ -n "$path" ] || continue
+	case "$path" in
+		bricks-mcp/ | bricks-mcp)
+			continue
+			;;
+		bricks-mcp/*)
+			rel="${path#bricks-mcp/}"
+			;;
+		*)
+			outside+=("$path")
+			continue
+			;;
+	esac
+	rel="${rel%/}"
+	if [ -z "$rel" ]; then
+		continue
+	fi
+	if ! release_path_ok "$rel"; then
+		outside+=("$path")
+	fi
+done <<< "$ENTRIES"
+
+if [ ${#outside[@]} -gt 0 ]; then
+	echo "ZIP contains entries outside the release allowlist:" >&2
+	printf '%s\n' "${outside[@]}" >&2
 	exit 1
 fi
 
@@ -19,12 +44,5 @@ for REQUIRED in bricks-mcp/bricks-mcp.php bricks-mcp/includes/data/GUIDE.md; do
 		exit 1
 	fi
 done
-
-FORBIDDEN="$(awk -F/ 'NR==FNR { excluded[$0]; next } { for (i = 1; i <= NF; i++) if ($i in excluded) { print; break } }' "$EXCLUDES" - <<<"$ENTRIES")"
-if [ -n "$FORBIDDEN" ]; then
-	echo "ZIP contains entries from release-excludes.txt:" >&2
-	echo "$FORBIDDEN" >&2
-	exit 1
-fi
 
 echo "verify-release-zip: OK"

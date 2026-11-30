@@ -157,7 +157,7 @@ Abilities do not appear one by one in your client's tool list. The adapter's def
 
 ## Local development
 
-Requires Docker and Node.js 22.13+.
+Requires Docker and Node.js 24.18+ and npm 11.16+.
 
 ```bash
 npm install
