@@ -318,15 +318,17 @@ final class BuilderTest extends TestCase {
 	#[DataProvider( 'runner_encodings' )]
 	public function test_category_name_limit_holds_whatever_encoding_the_runner_ini_sets( string $ini ): void {
 		// The bootstrap runs once per process, so use a fresh one; the fixture starts it in ISO-8859-1 whatever the runner's ini says.
-		$run = self::category_batch()['encoding'][ $ini ];
+		$output = [];
+		$status = 1;
+		exec( escapeshellarg( PHP_BINARY ) . ' ' . $ini . ' ' . escapeshellarg( __DIR__ . '/fixtures/category-name-boundary.php' ) . ' 2>&1', $output, $status );
 
-		$this->assertSame( 0, $run['status'], $run['output'] );
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
 		$this->assertSame(
 			[
 				'result'     => str_repeat( 'ș', 100 ),
 				'categories' => [ str_repeat( 'ș', 100 ) ],
 			],
-			$run['result']
+			json_decode( implode( "\n", $output ), true )
 		);
 	}
 
@@ -387,109 +389,134 @@ final class BuilderTest extends TestCase {
 	}
 
 	/**
-	 * @return array<string, mixed>
+	 * The ini files this process scanned, in load order.
+	 *
+	 * PHP ends every name but the last with ",\n", so a comma inside a path does not split it.
+	 *
+	 * @return string[] Absolute paths.
 	 */
-	private static function category_batch(): array {
-		static $batch = null;
-		if ( is_array( $batch ) ) {
-			return $batch;
-		}
-
-		[ $first, $second ] = self::callable_names();
-		$output             = [];
-		$status             = 1;
-		exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/category-batch.php' ) . ' all ' . escapeshellarg( $first ) . ' ' . escapeshellarg( $second ) . ' 2>&1', $output, $status );
-		$decoded = json_decode( implode( "\n", $output ), true );
-		if ( 0 !== $status || ! is_array( $decoded ) ) {
-			throw new \RuntimeException( 'category batch failed: ' . implode( "\n", $output ) );
-		}
-		$batch = $decoded;
-
-		return $batch;
-	}
-
-	/**
-	 * @param string[] $callable Names the fixture must still be able to call.
-	 * @return array<string, mixed>
-	 */
-	private static function category_without_mbstring_result( array $callable ): array {
-		return [
-			'mbstring'   => [],
-			'restricted' => $callable,
-			'results'    => [ 'bricks_mcp_duplicate_category', 'Layout' ],
-			'categories' => [ bin2hex( "Lay\xC3out" ), bin2hex( 'Existing' ), bin2hex( 'Layout' ) ],
-		];
+	private static function scanned_ini_files(): array {
+		return array_values( array_filter( explode( ",\n", rtrim( (string) php_ini_scanned_files(), "\n" ) ) ) );
 	}
 
 	public static function parent_restrictions(): array {
 		[ $first, $second ] = self::callable_names();
 
 		return [
-			'only the runner\'s'         => [ 'only the runner\'s', [] ],
-			'mb_send_mail disabled'      => [ 'mb_send_mail disabled', [ 'mb_send_mail' ] ],
-			'passthru disabled'          => [ 'passthru disabled', [ 'passthru' ] ],
-			'uppercase name PHP keeps'   => [ 'uppercase name PHP keeps', [ strtoupper( $first ) ] ],
-			'environment calls disabled' => [ 'environment calls disabled', [ 'getenv', 'putenv' ] ],
-			'space-separated names lost' => [ 'space-separated names lost', [], [ $first, $second ] ],
+			'only the runner\'s'         => [ [] ],
+			'mb_send_mail disabled'      => [ [ 'mb_send_mail' ] ],
+			'passthru disabled'          => [ [ 'passthru' ] ],
+			'uppercase name PHP keeps'   => [ [ strtoupper( $first ) ] ],
+			'environment calls disabled' => [ [ 'getenv', 'putenv' ] ],
+			'space-separated names lost' => [ [], $first . ' ' . $second, [ $first, $second ] ],
 		];
 	}
 
 	#[DataProvider( 'parent_restrictions' )]
-	public function test_category_creation_works_without_mbstring( string $label, array $disabled, array $callable = [] ): void {
+	public function test_category_creation_works_without_mbstring( array $disabled, string $lost = '', array $callable = [] ): void {
 		// The launcher keeps this process's disabled functions and disables every mbstring one for the fixture, as on a host without it; the fixture defines only core's compat mb_strlen().
 		// The fixture reports which of these it can still call, so a lost restriction shows even when -n already drops a shared mbstring.
+		// $lost names restrictions the fixture is told about but the child never gets, as if the launcher dropped them.
 		// The list goes to the fixture as an argument, so a runner with putenv() or getenv() disabled still launches it.
 		// A row only shows something when the fixture can call its names: the ones it expects back, and the lowercase form of an uppercase one.
 		foreach ( [ ...$callable, ...array_diff( array_map( 'strtolower', $disabled ), $disabled ) ] as $name ) {
 			$this->assertTrue( function_exists( $name ), $name . '() is disabled in the runner.' );
 		}
-		$run = self::category_batch()['mbstring'][ $label ];
+		$case                  = self::category_case( 'mbstring:' . $this->dataName() );
+		[ $output, $status ]   = self::category_finish( $case['command'] );
 
-		$this->assertSame( 0, $run['status'], $run['output'] );
-		$this->assertSame( self::category_without_mbstring_result( $callable ), $run['result'] );
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$this->assertSame(
+			[
+				'mbstring'   => [],
+				'restricted' => $callable,
+				'results'    => [ 'bricks_mcp_duplicate_category', 'Layout' ],
+				'categories' => [ bin2hex( "Lay\xC3out" ), bin2hex( 'Existing' ), bin2hex( 'Layout' ) ],
+			],
+			json_decode( implode( "\n", $output ), true )
+		);
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_lacks_putenv(): void {
-		$run = self::category_batch()['lacks_putenv'];
+		// PHPUnit itself needs getenv(), so only putenv() is taken from the runner here; the dataset covers both in the launched processes.
+		// The runner's php.ini goes along, so an extension it loads only through php -c still loads in the launched PHPUnit.
+		// The launch is the same for every dataset, so the launched PHPUnit runs only the one that keeps just the runner's restrictions.
+		$case                = self::category_case( 'lacks_putenv' );
+		[ $output, $status ] = self::category_finish( $case['command'] );
 
-		$this->assertSame( 0, $run['status'], $run['output'] );
-		$this->assertSame( self::category_without_mbstring_result( [] ), $run['result'] );
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$this->assertStringContainsString( 'OK (1 test,', implode( "\n", $output ) );
 	}
 
 	public function test_category_creation_without_mbstring_rows_run_where_the_runner_disables_their_names(): void {
-		[ $first, $second ] = self::callable_names();
-		$rows               = self::category_batch()['rows'];
+		// A runner that disables the names these rows pick makes the launched PHPUnit pick others, so the space-separated row still sees them and the uppercase row still tells them apart from the lowercase one.
+		// ucfirst and passthru, the names these rows once used, are disabled too.
+		$case                = self::category_case( 'rows' );
+		[ $output, $status ] = self::category_finish( $case['command'] );
 
-		$this->assertSame( 0, $rows['status'], $rows['output'] );
-		$this->assertSame( [], array_intersect( $rows['space_names'], [ $first, $second, 'ucfirst', 'passthru' ] ) );
-		$this->assertSame( self::category_without_mbstring_result( $rows['space_names'] ), $rows['space'] );
-		$this->assertSame( self::category_without_mbstring_result( [] ), $rows['uppercase'] );
-		$this->assertTrue( $rows['lowercase_callable'] );
-		$this->assertNotSame( strtolower( (string) $rows['uppercase_disabled'] ), $rows['uppercase_disabled'] );
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$this->assertStringContainsString( 'OK (2 tests,', implode( "\n", $output ) );
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_loads_its_extensions_with_c(): void {
-		$run = self::category_batch()['loads_c'];
+		// This process's php.ini and scanned files go into one file that a runner loads with -c and scanning off, so its extensions, PHPUnit's among them, come only from -c.
+		// The file also prepends a script that logs each process loading it, so the nested PHPUnit shows it got the file even where the default php.ini loads every extension.
+		// This process's disable_functions goes along too, so a function the runner enabled with -d over its php.ini stays enabled.
+		$case   = self::category_case( 'loads_c' );
+		$ini    = $case['ini'];
+		$log    = $case['log'];
+		$output = [];
+		$status = 1;
+		try {
+			[ $output, $status ] = self::category_finish( $case['command'] );
+			$loaded               = file( $log, FILE_IGNORE_NEW_LINES );
+		} finally {
+			unlink( $ini ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+			unlink( $log ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+		}
 
-		$this->assertSame( 0, $run['status'], $run['output'] );
-		$this->assertSame( [ 'lacks-putenv', 'only the runner\'s' ], $run['loaded'] );
-		$this->assertSame( $run['expected_extensions'], $run['extensions'] );
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$this->assertStringContainsString( 'OK (1 test', implode( "\n", $output ) );
+		$this->assertSame( [ '::test_category_creation_without_mbstring_runs_where_the_runner_lacks_putenv', '::test_category_creation_works_without_mbstring@only the runner\'s' ], $loaded );
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_scans_ini_files_from_a_path_with_a_comma(): void {
-		$run = self::category_batch()['scans'];
+		// This process's scanned files are copied, in order, into a directory whose name has a comma, and the launched PHPUnit scans only that one.
+		// Its -c test must still copy every scanned file, DOM's among them, into the php.ini it hands its runner.
+		// This process's disable_functions goes along too, so a function the runner enabled with -d over its php.ini stays enabled.
+		$case   = self::category_case( 'scans' );
+		$dir    = $case['dir'];
+		$copies = $case['copies'];
+		// Only this user can enter the directory, so the copied host configuration stays private; a directory someone else made at that path fails the test instead of being used.
+		$this->assertTrue( $case['created'] );
+		$output = [];
+		$status = 1;
+		try {
+			[ $output, $status ] = self::category_finish( $case['command'] );
+		} finally {
+			array_map( 'unlink', $copies );
+			rmdir( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+		}
 
-		$this->assertSame( 0, $run['status'], $run['output'] );
-		$this->assertSame( $run['scanned'], $run['copied'] );
-		$this->assertSame( $run['expected_extensions'], $run['extensions'] );
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$this->assertStringContainsString( 'OK (1 test', implode( "\n", $output ) );
 	}
 
 	public function test_category_creation_without_mbstring_runs_where_the_runner_enables_exec_over_its_php_ini(): void {
-		$run = self::category_batch()['enables_exec'];
+		// The launched PHPUnit loads a php.ini that disables exec() and gets it back through -d, as a runner started with -d disable_functions= over a host php.ini does.
+		// Its -c and comma tests hand that php.ini on to the PHPUnit they launch, so they must pass the effective list along too, or that PHPUnit cannot start the fixture.
+		$case   = self::category_case( 'enables_exec' );
+		$ini    = $case['ini'];
+		$output = [];
+		$status = 1;
+		try {
+			[ $output, $status ] = self::category_finish( $case['command'] );
+		} finally {
+			unlink( $ini ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+		}
 
-		$this->assertSame( 0, $run['status'], $run['output'] );
-		$this->assertSame( 0, $run['loads_c_status'], $run['output'] );
-		$this->assertSame( 0, $run['scans_status'], $run['output'] );
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$this->assertStringContainsString( 'OK (2 tests,', implode( "\n", $output ) );
 	}
 
 	public function test_category_deletion_uncategorizes_its_classes(): void {
@@ -636,6 +663,415 @@ final class BuilderTest extends TestCase {
 		$this->assertInstanceOf( WP_Error::class, $result );
 		$this->assertSame( 403, $result->get_error_data()['status'] );
 		$this->assertSame( [], get_option( 'bricks_global_classes_categories', [] ) );
+	}
+
+	private const CATEGORY_DEADLINE_SECONDS = 60;
+
+	/**
+	 * @var array<string, array{command: string, files: list<string>, ini?: string, log?: string}>
+	 */
+	private static array $category_cases = [];
+
+	/**
+	 * @var array<string, array{process: resource, pipes: array<int, resource>, stdout: string, stderr: string, deadline: float}>
+	 */
+	private static array $category_running = [];
+
+	/**
+	 * @var array<string, array{0: list<string>, 1: int}>
+	 */
+	private static array $category_results = [];
+
+	private static bool $category_cohort_started = false;
+
+	/**
+	 * @return array{command: string, files: list<string>, ini?: string, log?: string}
+	 */
+	private static function category_case( string $id ): array {
+		if ( isset( self::$category_cases[ $id ] ) ) {
+			return self::$category_cases[ $id ];
+		}
+
+		$root = dirname( __DIR__, 3 );
+		$case = [
+			'command' => '',
+			'files'   => [],
+			'dirs'    => [],
+		];
+
+		if ( str_starts_with( $id, 'mbstring:' ) ) {
+			$dataset = substr( $id, strlen( 'mbstring:' ) );
+			$row     = self::parent_restrictions()[ $dataset ] ?? null;
+			if ( ! is_array( $row ) ) {
+				throw new \RuntimeException( 'Unknown category dataset ' . $dataset );
+			}
+			$disabled        = implode( ',', [ ini_get( 'disable_functions' ), ...$row[0] ] );
+			$lost            = $row[1] ?? '';
+			$case['command'] = escapeshellarg( PHP_BINARY ) . ' -n -d ' . escapeshellarg( 'disable_functions=' . $disabled ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/run-without-mbstring.php' ) . ' ' . escapeshellarg( $disabled . ',' . $lost ) . ' 2>&1';
+		} elseif ( 'lacks_putenv' === $id ) {
+			$ini             = php_ini_loaded_file();
+			$case['command'] = escapeshellarg( PHP_BINARY ) . ( false === $ini ? '' : ' -c ' . escapeshellarg( $ini ) ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) . ',putenv' ) . ' ' . escapeshellarg( $root . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( $root . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_works_without_mbstring@only the runner\'s' ) . ' 2>&1';
+		} elseif ( 'rows' === $id ) {
+			$ini             = php_ini_loaded_file();
+			$case['command'] = escapeshellarg( PHP_BINARY ) . ( false === $ini ? '' : ' -c ' . escapeshellarg( $ini ) ) . ' -d ' . escapeshellarg( 'disable_functions=' . implode( ',', [ ini_get( 'disable_functions' ), 'ucfirst', 'passthru', ...self::callable_names() ] ) ) . ' ' . escapeshellarg( $root . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( $root . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_works_without_mbstring@(uppercase name PHP keeps|space-separated names lost)' ) . ' 2>&1';
+		} elseif ( 'loads_c' === $id ) {
+			$ini   = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
+			$log   = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
+			$files = array_filter( [ php_ini_loaded_file(), ...self::scanned_ini_files() ] );
+			file_put_contents( $ini, implode( "\n", [ ...array_map( 'file_get_contents', $files ), 'auto_prepend_file = "' . __DIR__ . '/fixtures/record-ini-load.php"', 'bricks_mcp_test_log = "' . $log . '"' ] ) );
+			$case['ini']     = $ini;
+			$case['log']     = $log;
+			$case['files']   = [ $ini, $log ];
+			$case['command'] = 'PHP_INI_SCAN_DIR= ' . escapeshellarg( PHP_BINARY ) . ' -c ' . escapeshellarg( $ini ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) ) . ' ' . escapeshellarg( $root . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( $root . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_without_mbstring_runs_where_the_runner_lacks_putenv' ) . ' 2>&1';
+		} elseif ( 'enables_exec' === $id ) {
+			$ini    = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
+			$loaded = php_ini_loaded_file();
+			file_put_contents( $ini, ( false === $loaded ? '' : file_get_contents( $loaded ) ) . "\ndisable_functions = exec\n" );
+			$case['ini']     = $ini;
+			$case['files']   = [ $ini ];
+			$case['command'] = escapeshellarg( PHP_BINARY ) . ' -c ' . escapeshellarg( $ini ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) ) . ' ' . escapeshellarg( $root . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( $root . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_without_mbstring_runs_where_the_runner_(loads_its_extensions_with_c|scans_ini_files_from_a_path_with_a_comma)' ) . ' 2>&1';
+		} elseif ( 'scans' === $id ) {
+			$dir = tempnam( sys_get_temp_dir(), 'bricks_mcp_test_' );
+			unlink( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+			$dir    .= ',qa';
+			$created = mkdir( $dir, 0700 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+			$copies  = [];
+			if ( $created ) {
+				foreach ( self::scanned_ini_files() as $index => $file ) {
+					$copies[] = sprintf( '%s/%03d-%s', $dir, $index, basename( $file ) );
+					copy( $file, end( $copies ) );
+				}
+			}
+			$ini               = php_ini_loaded_file();
+			$case['dir']       = $dir;
+			$case['copies']    = $copies;
+			$case['created']   = $created;
+			$case['files']     = $copies;
+			$case['dirs']      = [ $dir ];
+			$case['command']   = $created ? 'PHP_INI_SCAN_DIR=' . escapeshellarg( $dir ) . ' ' . escapeshellarg( PHP_BINARY ) . ( false === $ini ? '' : ' -c ' . escapeshellarg( $ini ) ) . ' -d ' . escapeshellarg( 'disable_functions=' . ini_get( 'disable_functions' ) ) . ' ' . escapeshellarg( $root . '/vendor/bin/phpunit' ) . ' -c ' . escapeshellarg( $root . '/phpunit-unit.xml' ) . ' --do-not-cache-result --no-progress --filter ' . escapeshellarg( '::test_category_creation_without_mbstring_runs_where_the_runner_loads_its_extensions_with_c' ) . ' 2>&1' : '';
+		} else {
+			throw new \RuntimeException( 'Unknown category case ' . $id );
+		}
+
+		self::$category_cases[ $id ] = $case;
+
+		return $case;
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	private static function category_prestart_ids(): array {
+		$ids = [];
+		foreach ( array_keys( self::parent_restrictions() ) as $dataset ) {
+			$name = self::class . '::test_category_creation_works_without_mbstring with data set "' . $dataset . '"';
+			if ( self::category_filter_allows( $name ) ) {
+				$ids[] = 'mbstring:' . $dataset;
+			}
+		}
+		$methods = [
+			'lacks_putenv'  => 'test_category_creation_without_mbstring_runs_where_the_runner_lacks_putenv',
+			'rows'          => 'test_category_creation_without_mbstring_rows_run_where_the_runner_disables_their_names',
+			'loads_c'       => 'test_category_creation_without_mbstring_runs_where_the_runner_loads_its_extensions_with_c',
+			'scans'         => 'test_category_creation_without_mbstring_runs_where_the_runner_scans_ini_files_from_a_path_with_a_comma',
+			'enables_exec'  => 'test_category_creation_without_mbstring_runs_where_the_runner_enables_exec_over_its_php_ini',
+		];
+		foreach ( $methods as $id => $method ) {
+			if ( self::category_filter_allows( self::class . '::' . $method ) ) {
+				$ids[] = $id;
+			}
+		}
+
+		return $ids;
+	}
+
+	private static function category_filter_allows( string $name ): bool {
+		$regex = self::category_filter_regex();
+		if ( null === $regex ) {
+			return true;
+		}
+
+		return 1 === @preg_match( $regex, $name );
+	}
+
+	private static function category_filter_regex(): ?string {
+		$argv   = $_SERVER['argv'] ?? [];
+		$filter = null;
+		foreach ( $argv as $index => $arg ) {
+			if ( '--filter' === $arg && isset( $argv[ $index + 1 ] ) ) {
+				$filter = (string) $argv[ $index + 1 ];
+				break;
+			}
+			if ( is_string( $arg ) && str_starts_with( $arg, '--filter=' ) ) {
+				$filter = substr( $arg, strlen( '--filter=' ) );
+				break;
+			}
+		}
+		if ( null === $filter || '' === $filter ) {
+			return null;
+		}
+		if ( 1 === preg_match( '/[a-zA-Z0-9]/', substr( $filter, 0, 1 ) ) || false === @preg_match( $filter, '' ) ) {
+			if ( preg_match( '/^(.*?)#(\d+)(?:-(\d+))?$/', $filter, $matches ) ) {
+				if ( isset( $matches[3] ) && $matches[2] < $matches[3] ) {
+					$filter = sprintf( '%s.*with data set #(\d+)$', $matches[1] );
+				} else {
+					$filter = sprintf( '%s.*with data set #%s$', $matches[1], $matches[2] );
+				}
+			} elseif ( preg_match( '/^(.*?)@(.+)$/', $filter, $matches ) ) {
+				$filter = sprintf( '%s.*with data set "%s"$', $matches[1], $matches[2] );
+			}
+			$filter = sprintf( '/%s/i', str_replace( '/', '\\/', $filter ) );
+		}
+
+		return $filter;
+	}
+
+	private static function category_procs_available(): bool {
+		return function_exists( 'proc_open' )
+			&& function_exists( 'proc_close' )
+			&& function_exists( 'proc_get_status' )
+			&& function_exists( 'proc_terminate' );
+	}
+
+	/**
+	 * @return array{0: list<string>, 1: int}
+	 */
+	private static function category_finish( string $command ): array {
+		if ( isset( self::$category_results[ $command ] ) ) {
+			return self::$category_results[ $command ];
+		}
+		if ( ! self::category_procs_available() ) {
+			$output = [];
+			$status = 1;
+			exec( $command, $output, $status );
+
+			return [ $output, $status ];
+		}
+
+		self::category_start_cohort();
+		self::category_start( $command );
+		if ( isset( self::$category_results[ $command ] ) ) {
+			return self::$category_results[ $command ];
+		}
+		$result                              = self::category_wait( $command );
+		self::$category_results[ $command ] = $result;
+
+		return $result;
+	}
+
+	private static function category_start_cohort(): void {
+		if ( self::$category_cohort_started ) {
+			return;
+		}
+		self::$category_cohort_started = true;
+		self::category_register_shutdown();
+		foreach ( self::category_prestart_ids() as $id ) {
+			$case = self::category_case( $id );
+			if ( '' === $case['command'] ) {
+				continue;
+			}
+			self::category_start( $case['command'] );
+		}
+	}
+
+	private static function category_register_shutdown(): void {
+		static $registered = false;
+		if ( $registered ) {
+			return;
+		}
+		$registered = true;
+		register_shutdown_function( static function (): void {
+			foreach ( array_keys( self::$category_running ) as $command ) {
+				self::category_kill( $command );
+				$process = self::$category_running[ $command ]['process'] ?? null;
+				foreach ( self::$category_running[ $command ]['pipes'] ?? [] as $pipe ) {
+					if ( is_resource( $pipe ) ) {
+						fclose( $pipe );
+					}
+				}
+				if ( is_resource( $process ) ) {
+					proc_close( $process );
+				}
+				unset( self::$category_running[ $command ] );
+			}
+			foreach ( self::$category_cases as $case ) {
+				foreach ( $case['files'] as $file ) {
+					if ( is_string( $file ) && is_file( $file ) ) {
+						unlink( $file );
+					}
+				}
+				foreach ( $case['dirs'] as $dir ) {
+					if ( is_string( $dir ) && is_dir( $dir ) ) {
+						rmdir( $dir );
+					}
+				}
+			}
+		} );
+	}
+
+	private static function category_start( string $command ): void {
+		if ( '' === $command || isset( self::$category_running[ $command ] ) || isset( self::$category_results[ $command ] ) ) {
+			return;
+		}
+		$pipes   = [];
+		$process = proc_open(
+			$command,
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'pipe', 'w' ],
+			],
+			$pipes
+		);
+		if ( ! is_resource( $process ) ) {
+			self::$category_results[ $command ] = [ [ 'proc_open failed' ], 1 ];
+
+			return;
+		}
+		fclose( $pipes[0] );
+		unset( $pipes[0] );
+		stream_set_blocking( $pipes[1], false );
+		stream_set_blocking( $pipes[2], false );
+		self::$category_running[ $command ] = [
+			'process'  => $process,
+			'pipes'    => $pipes,
+			'stdout'   => '',
+			'stderr'   => '',
+			'deadline' => microtime( true ) + self::CATEGORY_DEADLINE_SECONDS,
+		];
+	}
+
+	/**
+	 * @return array{0: list<string>, 1: int}
+	 */
+	private static function category_wait( string $command ): array {
+		while ( true ) {
+			self::category_drain();
+			$status = proc_get_status( self::$category_running[ $command ]['process'] );
+			if ( ! $status['running'] ) {
+				if ( ! $status['signaled'] && (int) $status['exitcode'] < 0 ) {
+					$status = proc_get_status( self::$category_running[ $command ]['process'] );
+				}
+
+				return self::category_reap( $command, $status, false );
+			}
+			if ( microtime( true ) >= self::$category_running[ $command ]['deadline'] ) {
+				self::category_kill( $command );
+				$status = proc_get_status( self::$category_running[ $command ]['process'] );
+
+				return self::category_reap( $command, $status, true );
+			}
+			usleep( 20000 );
+		}
+	}
+
+	private static function category_drain(): void {
+		foreach ( self::$category_running as $key => $running ) {
+			foreach ( [ 1 => 'stdout', 2 => 'stderr' ] as $index => $field ) {
+				$pipe = $running['pipes'][ $index ] ?? null;
+				if ( ! is_resource( $pipe ) ) {
+					continue;
+				}
+				$chunk = '';
+				while ( true ) {
+					$read = fread( $pipe, 65536 );
+					if ( ! is_string( $read ) || '' === $read ) {
+						break;
+					}
+					$chunk .= $read;
+				}
+				if ( '' !== $chunk ) {
+					self::$category_running[ $key ][ $field ] .= $chunk;
+				}
+			}
+		}
+	}
+
+	private static function category_kill( string $command ): void {
+		$process = self::$category_running[ $command ]['process'] ?? null;
+		if ( ! is_resource( $process ) ) {
+			return;
+		}
+		proc_terminate( $process );
+		$until = microtime( true ) + 1;
+		do {
+			$status = proc_get_status( $process );
+			if ( ! $status['running'] ) {
+				return;
+			}
+			usleep( 50000 );
+		} while ( microtime( true ) < $until );
+		proc_terminate( $process, 9 );
+	}
+
+	/**
+	 * @param array{running: bool, signaled: bool, termsig: int, exitcode: int}|null $status Process status.
+	 * @return array{0: list<string>, 1: int}
+	 */
+	private static function category_reap( string $command, ?array $status, bool $timed_out ): array {
+		$running = self::$category_running[ $command ];
+		$stdout  = $running['stdout'];
+		$stderr  = $running['stderr'];
+		foreach ( [ 1 => 'stdout', 2 => 'stderr' ] as $index => $field ) {
+			$pipe = $running['pipes'][ $index ] ?? null;
+			if ( ! is_resource( $pipe ) ) {
+				continue;
+			}
+			stream_set_blocking( $pipe, true );
+			$chunk = stream_get_contents( $pipe );
+			fclose( $pipe );
+			if ( is_string( $chunk ) && '' !== $chunk ) {
+				if ( 1 === $index ) {
+					$stdout .= $chunk;
+				} else {
+					$stderr .= $chunk;
+				}
+			}
+		}
+		if ( null === $status && is_resource( $running['process'] ) ) {
+			$status = proc_get_status( $running['process'] );
+		}
+		$closed = is_resource( $running['process'] ) ? proc_close( $running['process'] ) : -1;
+		unset( self::$category_running[ $command ] );
+		$code = -1;
+		if ( is_array( $status ) ) {
+			$code = $status['signaled'] ? 128 + (int) $status['termsig'] : (int) $status['exitcode'];
+		}
+		if ( $code < 0 ) {
+			$code = $closed;
+		}
+		if ( $timed_out ) {
+			$stderr .= ( '' === $stderr ? '' : "\n" ) . 'category process exceeded ' . self::CATEGORY_DEADLINE_SECONDS . 's';
+			if ( 0 === $code ) {
+				$code = 124;
+			}
+		}
+		$text = $stdout;
+		if ( '' !== $stderr ) {
+			if ( '' !== $text && ! str_ends_with( $text, "\n" ) ) {
+				$text .= "\n";
+			}
+			$text .= $stderr;
+		}
+
+		return [ self::category_lines( $text ), $code ];
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	private static function category_lines( string $text ): array {
+		if ( '' === $text ) {
+			return [];
+		}
+		$text  = str_replace( "\r\n", "\n", $text );
+		$text  = str_replace( "\r", "\n", $text );
+		$lines = explode( "\n", $text );
+		if ( '' === end( $lines ) ) {
+			array_pop( $lines );
+		}
+
+		return $lines;
 	}
 
 	private function move( string $element_id, int|string $parent_id, ?int $position = null ): array|WP_Error {
