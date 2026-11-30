@@ -1958,4 +1958,39 @@ final class ContentTest extends TestCase {
 		$this->assertFalse( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
 	}
 
+	/**
+	 * Clearing Slim SEO when the meta default is an empty array and no row exists succeeds on every retry.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_slim_seo_clear_succeeds_when_the_missing_row_defaults_to_an_empty_array(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'default_post_metadata',
+			static function ( mixed $value, int $object_id, string $meta_key, bool $single ): mixed {
+				return 'slim_seo' === $meta_key && $single ? [] : $value;
+			},
+			10,
+			4
+		);
+
+		foreach ( [ 1, 2 ] as $try ) {
+			$result = $this->call(
+				'bricks-mcp/update-seo',
+				[
+					'postId' => self::POST_ID,
+					'seo'    => [ 'noindex' => false ],
+				]
+			);
+
+			$this->assertIsArray( $result, (string) $try );
+		}
+
+		$this->assertFalse( metadata_exists( 'post', self::POST_ID, 'slim_seo' ) );
+	}
+
 }

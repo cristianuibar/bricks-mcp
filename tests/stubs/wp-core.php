@@ -124,7 +124,7 @@ if ( ! function_exists( 'get_post_meta' ) ) {
 			return array_map( static fn( $value ) => [ $value ], $meta );
 		}
 		if ( ! array_key_exists( $key, $meta ) ) {
-			return $single ? '' : [];
+			return $single ? get_metadata_default( 'post', $post_id, $key ) : [];
 		}
 		return $single ? $meta[ $key ] : [ $meta[ $key ] ];
 	}
@@ -133,6 +133,12 @@ if ( ! function_exists( 'get_post_meta' ) ) {
 if ( ! function_exists( 'metadata_exists' ) ) {
 	function metadata_exists( string $meta_type, int $object_id, string $meta_key ): bool {
 		return array_key_exists( $meta_key, $GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ] ?? [] );
+	}
+}
+
+if ( ! function_exists( 'get_metadata_default' ) ) {
+	function get_metadata_default( string $meta_type, int $object_id, string $meta_key, bool $single = true ): mixed {
+		return apply_filters( "default_{$meta_type}_metadata", '', $object_id, $meta_key, $single );
 	}
 }
 
