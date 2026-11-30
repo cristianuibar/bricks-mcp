@@ -980,7 +980,7 @@ final class Quality implements Module {
 			$fix        = $attachment > 0
 				? sprintf( 'Give attachment %2$d alt text in the media library, or call bricks/update-element for %1$s and set altText.', $id, $attachment )
 				: sprintf( 'Call bricks/update-element for %s and set altText.', $id );
-		} elseif ( 'icon' === $name || '' === trim( wp_strip_all_tags( is_string( $settings['text'] ?? null ) ? $settings['text'] : '' ) ) ) {
+		} elseif ( 'icon' === $name || '' === $this->visible_text( $settings['text'] ?? null ) ) {
 			$fix = sprintf( 'Call bricks/update-element for %s and set link.ariaLabel to the link destination, for example "My account". Send the complete current link with ariaLabel added.', $id );
 		} else {
 			return [];
@@ -1189,8 +1189,7 @@ final class Quality implements Module {
 		}
 
 		$settings = $this->settings_of( $element );
-		$text     = is_string( $settings['text'] ?? null ) ? $settings['text'] : '';
-		$result   = '' !== trim( wp_strip_all_tags( $text ) ) || ( 'image' === ( $element['name'] ?? null ) && '' !== $this->image_alt( $settings ) ) || $this->has_link_name( $settings, [], [] );
+		$result   = '' !== $this->visible_text( $settings['text'] ?? null ) || ( 'image' === ( $element['name'] ?? null ) && '' !== $this->image_alt( $settings ) ) || $this->has_link_name( $settings, [], [] );
 
 		foreach ( (array) ( $element['children'] ?? [] ) as $child ) {
 			if ( $result ) {
@@ -1205,6 +1204,21 @@ final class Quality implements Module {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Text a text setting shows: tags removed, entities decoded and whitespace, including &nbsp; and &#32;, trimmed.
+	 *
+	 * @param mixed $text Stored text setting.
+	 * @return string
+	 */
+	private function visible_text( mixed $text ): string {
+		$text = is_string( $text ) ? html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) : '';
+
+		$trimmed = preg_replace( '/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $text );
+
+		// Text that is not valid UTF-8 still shows its bytes, so it keeps a plain trim.
+		return null === $trimmed ? trim( $text ) : $trimmed;
 	}
 
 	/**
