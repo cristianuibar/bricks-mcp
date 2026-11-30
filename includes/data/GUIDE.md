@@ -46,6 +46,7 @@ Issue types:
 - `missing_mobile_padding`: a section, container, block or div has desktop `_padding` and no mobile override.
 - `script_missing_tags`: `customScriptsHeader`, `customScriptsBodyHeader` or `customScriptsBodyFooter` holds JavaScript without `<script>` tags.
 - `missing_wp_reset_postdata`: a code element runs `WP_Query` without `wp_reset_postdata()`.
+- `invalid_query_shape` (`error`): a query loop without `query.objectType`, as loops saved before Bricks 2.5 are. Bricks rejects every write to the page with `invalid_query_shape` until it is set, even writes to other elements. Read the query with `bricks/get-page-elements` and send the complete query with `objectType` added through `bricks/update-element`; `"post"` keeps the output of a query saved without it.
 - `orphaned_child`: an element lists a child that does not exist. `bricks/set-page-elements` replaces the whole page, so read the complete tree with `bricks/get-page-elements`, remove only the dangling id, and send the complete tree back with `expectedDocumentDigest` from that read.
 - `link_without_accessible_name`: a linked `icon`, a linked `image` whose alt is empty (no `altText` and no alt on the attachment), or a linked `button` or `text-link` without text, and no `ariaLabel` or `title` on the element or its link and no `aria-label`, `aria-labelledby` or `title` in `_attributes`. Set `link.ariaLabel` with `bricks/update-element`, or alt text on the image.
 - `placeholder_link`: a `button` or `text-link` whose external link URL is `#` or empty, and no click interaction handles it. Set the real destination with `bricks/update-element`.
@@ -54,7 +55,7 @@ Issue types:
 - `phantom_content`: a header or footer template also has content in the page content meta; Bricks ignores it.
 - `multiple_seo_plugins`, `bricks_seo_output`, `bricks_opengraph_output`, `bricks_seo_stale_values`, `bricks_opengraph_stale_values`: stored settings indicate possible SEO or Open Graph output next to the active SEO plugin's own, as `bricks-mcp/get-seo` warns. Check the published page head before reporting a directive as live. The two `_stale_values` issues also carry the Bricks page settings in `staleValues`. Checked for pages, not header or footer templates.
 
-Not checked, because Bricks rejects them on every write: unknown element types, invalid parent ids, duplicate ids, circular references and malformed query, image or link settings.
+Not checked, because Bricks rejects them on every write: unknown element types, invalid parent ids, duplicate ids, circular references and malformed image or link settings. Of the query shape, only a missing `query.objectType` is checked (`invalid_query_shape`).
 
 Code elements: executing PHP is an administrator decision in the builder. Bricks abilities reject code-sensitive writes from agents, and `bricks/get-page-elements` redacts code the caller may not see. Report code problems to the user; do not try to enable code execution.
 
