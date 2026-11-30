@@ -49,7 +49,7 @@ def in_lint_scope(path, excludes):
         return False
     if rel.startswith("vendor/") or rel.startswith("tests/"):
         return False
-    if rel.rsplit("/", 1)[-1].startswith("."):
+    if os.path.basename(path).startswith("."):
         return False
     probes = (rel, "/" + rel)
     for compiled in excludes:
