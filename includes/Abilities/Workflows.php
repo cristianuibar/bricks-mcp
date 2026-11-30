@@ -285,6 +285,30 @@ final class Workflows implements Module {
 	 * @return bool
 	 */
 	private function ability_available( string $name ): bool {
+		if ( ! $this->ability_callable( $name ) ) {
+			return false;
+		}
+
+		$ability = wp_get_ability( $name );
+
+		if ( null === $ability || ! $this->exposed_over_mcp( $ability ) ) {
+			return false;
+		}
+
+		if ( 'bricks-mcp/move-element' === $name ) {
+			return $this->ability_callable( 'bricks/set-page-elements' );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether an ability is registered and switched on, regardless of MCP exposure.
+	 *
+	 * @param string $name Ability name.
+	 * @return bool
+	 */
+	private function ability_callable( string $name ): bool {
 		if ( str_starts_with( $name, 'bricks-mcp/' ) && ! Options::is_ability_enabled( $name ) ) {
 			return false;
 		}
@@ -306,17 +330,7 @@ final class Workflows implements Module {
 			return false;
 		}
 
-		$ability = wp_get_ability( $name );
-
-		if ( null === $ability || ! $this->exposed_over_mcp( $ability ) ) {
-			return false;
-		}
-
-		if ( 'bricks-mcp/move-element' === $name ) {
-			return $this->ability_available( 'bricks/set-page-elements' );
-		}
-
-		return true;
+		return null !== wp_get_ability( $name );
 	}
 
 	/**
@@ -431,11 +445,13 @@ final class Workflows implements Module {
 	 * @return string
 	 */
 	private function trimmed( string $value ): string {
+		$value = trim( $value );
+
 		if ( 1 === preg_match( '/^[\p{Z}\s\x{200B}-\x{200D}\x{2060}\x{FEFF}]*$/u', $value ) ) {
 			return '';
 		}
 
-		return trim( $value );
+		return $value;
 	}
 
 	/**

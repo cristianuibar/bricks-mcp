@@ -318,7 +318,7 @@ final class WorkflowsTest extends TestCase {
 	}
 
 	public function test_whitespace_only_requests_are_rejected_before_a_prompt_is_built(): void {
-		$blanks = [ '   ', " \n\t ", "\u{00A0}", "\u{2000}\u{200B}", "\u{3000}", "\u{00A0}\u{2003} \u{3000}", "\u{202F}" ];
+		$blanks = [ '   ', " \n\t ", "\u{00A0}", "\u{2000}\u{200B}", "\u{3000}", "\u{00A0}\u{2003} \u{3000}", "\u{202F}", "\u{00A0}\0" ];
 
 		foreach ( $blanks as $blank ) {
 			$cases = [
@@ -489,6 +489,31 @@ final class WorkflowsTest extends TestCase {
 		$this->assertStringNotContainsString( 'bricks-mcp/move-element', $text );
 		$this->assertStringContainsString( 'If you cannot, stop and create nothing.', $text );
 		$this->assertStringContainsString( 'bricks/add-element', $text );
+	}
+
+	public function test_build_section_keeps_move_element_when_its_writer_is_hidden_from_mcp(): void {
+		wp_register_ability(
+			'bricks/set-page-elements',
+			[
+				'label'               => 'bricks/set-page-elements',
+				'execute_callback'    => static fn() => null,
+				'permission_callback' => static fn() => true,
+				'meta'                => [ 'mcp' => [ 'public' => false ] ],
+			]
+		);
+
+		$text = $this->text_of(
+			$this->run_prompt(
+				'bricks-mcp/build-section',
+				[
+					'page_id'     => '7',
+					'description' => 'A hero',
+					'position'    => 'after the hero',
+				]
+			)
+		);
+
+		$this->assertStringContainsString( 'bricks-mcp/move-element', $text );
 	}
 
 	public function test_restyle_applies_a_desktop_change_when_list_breakpoints_is_missing(): void {

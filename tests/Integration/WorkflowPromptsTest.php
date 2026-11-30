@@ -60,7 +60,6 @@ final class WorkflowPromptsTest extends TestCase {
 			$this->markTestSkipped( 'Needs the Abilities API and the MCP Adapter (wp-env).' );
 		}
 
-		// Bricks is proprietary and absent: stand in for its builder access check.
 		require_once dirname( __DIR__ ) . '/stubs/lazy/bricks-capabilities.php';
 		\Bricks\Capabilities::$can_use_builder = true;
 
