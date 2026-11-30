@@ -23,38 +23,91 @@ import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 base, head, report_path = sys.argv[1], sys.argv[2], sys.argv[3]
 files = sys.argv[4:]
 
+def load_phpcs_excludes():
+    if not os.path.isfile("phpcs.xml"):
+        return []
+    root = ET.parse("phpcs.xml").getroot()
+    compiled = []
+    for el in root.findall("exclude-pattern"):
+        pattern = (el.text or "").strip()
+        if not pattern:
+            continue
+        pattern = pattern.replace("\\,", ",").replace("*", ".*")
+        compiled.append(re.compile(pattern, re.IGNORECASE))
+    return compiled
+
+def in_lint_scope(path, excludes):
+    rel = path.replace("\\", "/").lstrip("/")
+    if rel.startswith("./"):
+        rel = rel[2:]
+    if not rel.endswith(".php"):
+        return False
+    if rel.startswith("vendor/") or rel.startswith("tests/"):
+        return False
+    probes = (rel, "/" + rel)
+    for compiled in excludes:
+        for probe in probes:
+            if compiled.search(probe):
+                return False
+    return True
+
+def line_numbers(path):
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if not data:
+        return set()
+    count = data.count(b"\n")
+    if not data.endswith(b"\n"):
+        count += 1
+    return set(range(1, count + 1))
+
 changed: dict[str, set[int]] = {f: set() for f in files}
+excludes = load_phpcs_excludes()
 
 renamed_from: dict[str, str] = {}
 status = subprocess.check_output(
-    ["git", "diff", "-M", "--name-status", base, head],
-    text=True,
+    ["git", "diff", "-z", "-M", "--name-status", base, head],
 )
-for line in status.splitlines():
-    parts = line.split("\t")
-    if len(parts) == 3 and parts[0].startswith("R"):
-        renamed_from[parts[2]] = parts[1]
+records = status.split(b"\0")
+if records and records[-1] == b"":
+    records.pop()
+index = 0
+while index < len(records):
+    kind = records[index].decode("utf-8", "surrogateescape")
+    if not kind:
+        index += 1
+        continue
+    if kind[0] in "RC":
+        old = records[index + 1].decode("utf-8", "surrogateescape")
+        new = records[index + 2].decode("utf-8", "surrogateescape")
+        if kind[0] == "R":
+            renamed_from[new] = old
+        index += 3
+    else:
+        index += 2
 
 for path in files:
-    spec = [path]
     old = renamed_from.get(path)
-    if old:
-        spec = [old, path]
+    if old and not in_lint_scope(old, excludes):
+        changed[path] = line_numbers(path)
+        continue
+    spec = [old, path] if old else [path]
     diff = subprocess.check_output(
         ["git", "diff", "-U0", "-M", base, head, "--", *spec],
         text=True,
         stderr=subprocess.DEVNULL,
     )
     for line in diff.splitlines():
-        m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
-        if not m:
+        match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+        if not match:
             continue
-        start = int(m.group(1))
-        count = int(m.group(2) or "1")
+        start = int(match.group(1))
+        count = int(match.group(2) or "1")
         if count == 0:
             continue
         changed[path].update(range(start, start + count))
