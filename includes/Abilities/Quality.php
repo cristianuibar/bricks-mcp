@@ -1142,10 +1142,53 @@ final class Quality implements Module {
 		$named  = [];
 		$labels = [];
 
-		// The first element with an id is the one the browser resolves.
+		// The first element with an id is the one the browser resolves, and an element renders before the HTML in its text.
 		foreach ( $elements as $element ) {
 			$labels += array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), $this->renders_name( $element, $by_id, $named ) );
+			$labels += $this->inline_label_ids( $this->settings_of( $element )['text'] ?? null );
 		}
+
+		return $labels;
+	}
+
+	/**
+	 * Whether each element with an id in the HTML of a text setting renders a name through its text, aria-label, title or image alt.
+	 *
+	 * Without the DOM extension, or when the HTML cannot be parsed completely, its ids stay unknown and an aria-labelledby to them is ignored.
+	 *
+	 * @param mixed $html Stored text setting.
+	 * @return array<string, bool>
+	 */
+	private function inline_label_ids( mixed $html ): array {
+		if ( ! is_string( $html ) || 1 !== preg_match( '/\sid\s*=/i', $html ) || ! class_exists( \DOMDocument::class ) ) {
+			return [];
+		}
+
+		// libxml stops reading at a NUL byte without an error, so replace NUL like browsers do.
+		$document = new \DOMDocument();
+		$wrapped  = '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>' . str_replace( "\0", "\u{FFFD}", $html ) . '</body></html>';
+		libxml_clear_errors();
+		$loaded = $document->loadHTML( $wrapped, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD );
+		$error  = libxml_get_last_error();
+
+		if ( ! $loaded || ( false !== $error && LIBXML_ERR_FATAL === $error->level ) ) {
+			return [];
+		}
+
+		$xpath  = new \DOMXPath( $document );
+		$labels = [];
+
+		foreach ( $xpath->query( '//body//*[@id]' ) as $node ) {
+			$named = '' !== $this->trim_space( $node->textContent ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+
+			foreach ( $xpath->query( 'descendant-or-self::*/@aria-label | descendant-or-self::*/@title | descendant-or-self::img/@alt', $node ) as $attribute ) {
+				$named = $named || '' !== $this->trim_space( $attribute->value );
+			}
+
+			$labels += [ trim( $node->getAttribute( 'id' ) ) => $named ];
+		}
+
+		unset( $labels[''] );
 
 		return $labels;
 	}
@@ -1213,8 +1256,16 @@ final class Quality implements Module {
 	 * @return string
 	 */
 	private function visible_text( mixed $text ): string {
-		$text = is_string( $text ) ? html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) : '';
+		return $this->trim_space( is_string( $text ) ? html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) : '' );
+	}
 
+	/**
+	 * Text with leading and trailing whitespace, including no-break spaces, removed.
+	 *
+	 * @param string $text Text.
+	 * @return string
+	 */
+	private function trim_space( string $text ): string {
 		$trimmed = preg_replace( '/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $text );
 
 		// Text that is not valid UTF-8 still shows its bytes, so it keeps a plain trim.

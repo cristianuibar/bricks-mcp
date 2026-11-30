@@ -413,6 +413,7 @@ final class QualityTest extends TestCase {
 				$this->element( 'cap004', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => 'search-caption' ], [ 'name' => 'aria-label', 'value' => 'Caută' ] ] ] ),
 				$this->element( 'cap005', 'text-basic', [ '_cssId' => 'spaces-caption', 'text' => '<span>&#32;</span>&nbsp;&#x20;&#xA0;' ] ),
 				$this->element( 'cap006', 'text-basic', [ '_cssId' => 'amp-caption', 'text' => '&amp;' ] ),
+				$this->element( 'cap007', 'text', [ 'text' => '<p>Contul meu <span id="inline-caption"> &nbsp;</span><span id="inline-named"><img alt="Coș" src="cart.svg"></span></p>' ] ),
 				$labelled( 'icon01', 'account-caption' ),
 				$labelled( 'icon02', 'missing-caption' ),
 				$labelled( 'icon03', 'brxe-cap002' ),
@@ -423,6 +424,8 @@ final class QualityTest extends TestCase {
 				$labelled( 'icon08', 'missing-caption', [ 'ariaLabel' => 'My account' ] ),
 				$labelled( 'icon09', 'spaces-caption' ),
 				$labelled( 'icon10', 'amp-caption' ),
+				$labelled( 'icon11', 'inline-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon12', 'inline-named' ),
 				$this->element(
 					'btn001',
 					'button',
@@ -438,7 +441,7 @@ final class QualityTest extends TestCase {
 		$report = $this->diagnose();
 		$fixes  = array_column( $report['issues'], 'fix', 'elementId' );
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'btn001' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'btn001' ] ], $this->ids_by_type( $report ) );
 		$this->assertStringContainsString( 'bricks/update-element for icon07, remove the aria-labelledby entry from _attributes', $fixes['icon07'] );
 		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
 	}
