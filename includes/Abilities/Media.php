@@ -1260,7 +1260,8 @@ final class Media implements Module {
 				// A write that changed no row keeps the meta cache, which misses a value another request saved meanwhile.
 				wp_cache_delete( $attachment_id, 'post_meta' );
 			}
-			if ( (string) get_post_meta( $attachment_id, $meta_key, true ) !== $meta_value ) {
+			// Not cast, as a value that survived a failed write may be an array.
+			if ( get_post_meta( $attachment_id, $meta_key, true ) !== $meta_value ) {
 				return false;
 			}
 		}
