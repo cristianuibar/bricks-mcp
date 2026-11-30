@@ -559,6 +559,31 @@ final class CssGuardTest extends TestCase {
 		);
 	}
 
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_update_seo_refuses_a_description_a_sanitize_filter_expands_past_the_size_limit(): void {
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		wp_register_ability(
+			'bricks/set-page-settings',
+			[
+				'execute_callback' => static function ( array $input ): array {
+					update_post_meta( $input['postId'], '_bricks_page_settings', $input['settings'] );
+					return [ 'postId' => $input['postId'], 'settings' => $input['settings'] ];
+				},
+			]
+		);
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_text_field', static fn(): string => str_repeat( 'x', 1048577 ) );
+
+		$result = $ability->execute( [ 'postId' => 42, 'seo' => [ 'description' => 'Short' ] ] );
+
+		self::assertInstanceOf( WP_Error::class, $result );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $result->get_error_data() );
+		self::assertSame( '', get_post_meta( 42, '_bricks_page_settings', true ) );
+	}
+
 	public function test_update_seo_refuses_a_style_a_filter_added_after_validation_decodes_into_seo_text(): void {
 		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
 		\Bricks\Capabilities::$can_use_builder = true;

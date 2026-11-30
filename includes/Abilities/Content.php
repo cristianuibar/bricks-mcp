@@ -168,6 +168,34 @@ final class Content implements Module {
 	private const POST_STATUSES_NEEDING_PUBLISH_CAP = [ 'publish', 'future', 'private' ];
 
 	/**
+	 * SEO fields this write asked to store.
+	 *
+	 * @var array<string, string|bool>
+	 */
+	private array $seo_meta_fields = [];
+
+	/**
+	 * CSS error from the metadata write, when the sanitized value was refused.
+	 *
+	 * @var \WP_Error|null
+	 */
+	private ?\WP_Error $seo_meta_error = null;
+
+	/**
+	 * Whether the current metadata write is rechecked.
+	 *
+	 * @var bool
+	 */
+	private bool $seo_meta_guard = false;
+
+	/**
+	 * Whether the metadata recheck filters are registered.
+	 *
+	 * @var bool
+	 */
+	private bool $seo_meta_hooked = false;
+
+	/**
 	 * Ability definitions.
 	 *
 	 * @return array<string, array<string, mixed>>
@@ -868,12 +896,21 @@ final class Content implements Module {
 			return $this->write_slim_seo( $post_id, $fields );
 		}
 
-		$failed  = [];
-		$ignored = [];
-		$kept_on = false;
+		$this->seo_meta_fields = $fields;
+		$failed                = [];
+		$ignored               = [];
+		$kept_on               = false;
 
 		foreach ( self::SEO_META_KEYS[ $source ] as $field => $meta_key ) {
-			if ( array_key_exists( $field, $fields ) && ! $this->update_seo_meta( $post_id, $meta_key, $fields[ $field ] ) ) {
+			if ( ! array_key_exists( $field, $fields ) ) {
+				continue;
+			}
+
+			$saved = $this->update_seo_meta( $post_id, $meta_key, $fields[ $field ] );
+			if ( is_wp_error( $saved ) ) {
+				return $saved;
+			}
+			if ( ! $saved ) {
 				$failed[] = $field;
 			}
 		}
@@ -887,7 +924,11 @@ final class Content implements Module {
 				$image_id = '' === $fields[ $field ] ? 0 : attachment_url_to_postid( $fields[ $field ] );
 
 				if ( $image_id > 0 ) {
-					if ( ! $this->update_seo_meta( $post_id, $id_key, $image_id ) ) {
+					$saved = $this->update_seo_meta( $post_id, $id_key, $image_id );
+					if ( is_wp_error( $saved ) ) {
+						return $saved;
+					}
+					if ( ! $saved ) {
 						$failed[] = $field;
 					}
 				} else {
@@ -898,12 +939,19 @@ final class Content implements Module {
 			// Rank Math ignores every Twitter override while the use-Facebook toggle is on, so a refused toggle fails them all.
 			// With a Twitter field unsaved, a clear included, switching the toggle off would show that field's stale stored value,
 			// so it keeps its value.
-			$twitter   = array_intersect_key( $fields, array_flip( [ 'twitterTitle', 'twitterDescription', 'twitterImage' ] ) );
-			$overrides = array_keys( array_filter( $twitter, static fn( mixed $value ): bool => '' !== $value ) );
-			$kept_on   = array() !== array_intersect( array_keys( $twitter ), $failed );
+			$twitter      = array_intersect_key( $fields, array_flip( [ 'twitterTitle', 'twitterDescription', 'twitterImage' ] ) );
+			$overrides    = array_keys( array_filter( $twitter, static fn( mixed $value ): bool => '' !== $value ) );
+			$kept_on      = array() !== array_intersect( array_keys( $twitter ), $failed );
+			$toggle_saved = true;
+			if ( ! $kept_on && array() !== $overrides ) {
+				$toggle_saved = $this->update_seo_meta( $post_id, 'rank_math_twitter_use_facebook', 'off' );
+				if ( is_wp_error( $toggle_saved ) ) {
+					return $toggle_saved;
+				}
+			}
 			$toggle_on = $kept_on
 				? 'off' !== (string) get_post_meta( $post_id, 'rank_math_twitter_use_facebook', true )
-				: array() !== $overrides && ! $this->update_seo_meta( $post_id, 'rank_math_twitter_use_facebook', 'off' );
+				: array() !== $overrides && ! $toggle_saved;
 
 			if ( $toggle_on ) {
 				$ignored = array_values( array_diff( $overrides, $failed ) );
@@ -911,7 +959,12 @@ final class Content implements Module {
 			}
 		}
 
-		$failed = array_values( array_unique( array_merge( $failed, $this->write_plugin_robots( $post_id, $source, $fields ) ) ) );
+		$robots_failed = $this->write_plugin_robots( $post_id, $source, $fields );
+		if ( is_wp_error( $robots_failed ) ) {
+			return $robots_failed;
+		}
+
+		$failed = array_values( array_unique( array_merge( $failed, $robots_failed ) ) );
 
 		if ( array() !== $failed ) {
 			return $this->seo_write_failed( $failed, $ignored, $kept_on );
@@ -930,16 +983,116 @@ final class Content implements Module {
 	 * @param int    $post_id  Post ID; a revision keeps its own row.
 	 * @param string $meta_key Meta key.
 	 * @param mixed  $value    Value to store; slashed here because update_metadata() unslashes, which would drop literal backslashes.
-	 * @return bool Whether the row now holds the value.
+	 * @return bool|\WP_Error Whether the row now holds the value, or the CSS error that refused it.
 	 */
-	private function update_seo_meta( int $post_id, string $meta_key, mixed $value ): bool {
-		if ( false !== update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) ) ) {
+	private function update_seo_meta( int $post_id, string $meta_key, mixed $value ): bool|\WP_Error {
+		$this->hook_seo_meta_guard();
+		$this->seo_meta_error = null;
+		$this->seo_meta_guard = true;
+		$written              = false !== update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) );
+		$this->seo_meta_guard = false;
+
+		if ( null !== $this->seo_meta_error ) {
+			return $this->seo_meta_error;
+		}
+
+		if ( $written ) {
 			return true;
 		}
 
 		wp_cache_delete( $post_id, 'post_meta' );
 
 		return (string) maybe_serialize( get_post_meta( $post_id, $meta_key, true ) ) === (string) maybe_serialize( $value );
+	}
+
+	/**
+	 * Register the metadata filters that recheck SEO text as it will be stored.
+	 *
+	 * @return void
+	 */
+	private function hook_seo_meta_guard(): void {
+		if ( $this->seo_meta_hooked ) {
+			return;
+		}
+
+		$guard = function ( mixed $check, int $object_id, string $meta_key, mixed $meta_value ): mixed {
+			if ( $object_id <= 0 ) {
+				return $check;
+			}
+
+			return $this->guard_seo_meta_write( $check, $meta_key, $meta_value );
+		};
+		add_filter( 'add_post_metadata', $guard, PHP_INT_MAX, 4 );
+		add_filter( 'update_post_metadata', $guard, PHP_INT_MAX, 4 );
+		$this->seo_meta_hooked = true;
+	}
+
+	/**
+	 * Stop an SEO meta write whose sanitized value fails the CSS guard.
+	 *
+	 * @param mixed  $check      Short-circuit value from an earlier filter.
+	 * @param string $meta_key   Meta key.
+	 * @param mixed  $meta_value Value after sanitizing.
+	 * @return mixed
+	 */
+	private function guard_seo_meta_write( mixed $check, string $meta_key, mixed $meta_value ): mixed {
+		if ( null !== $check || ! $this->seo_meta_guard ) {
+			return $check;
+		}
+
+		$error = $this->seo_meta_value_error( $meta_key, $meta_value );
+		if ( null === $error ) {
+			return null;
+		}
+
+		$this->seo_meta_error = $error;
+
+		return false;
+	}
+
+	/**
+	 * CSS error for a requested SEO text field, or null when that text is plain.
+	 *
+	 * @param string $meta_key   Meta key being stored.
+	 * @param mixed  $meta_value Sanitized value.
+	 * @return \WP_Error|null
+	 */
+	private function seo_meta_value_error( string $meta_key, mixed $meta_value ): ?\WP_Error {
+		if ( 'slim_seo' === $meta_key ) {
+			if ( ! is_array( $meta_value ) ) {
+				return null;
+			}
+
+			foreach ( self::SLIM_SEO_FIELDS as $field => $key ) {
+				if ( ! array_key_exists( $field, $this->seo_meta_fields ) || ! in_array( $field, self::SEO_TEXT_FIELDS, true ) ) {
+					continue;
+				}
+				if ( ! array_key_exists( $key, $meta_value ) || ! is_string( $meta_value[ $key ] ) ) {
+					continue;
+				}
+
+				$error = CssGuard::check_seo_text( $meta_value[ $key ], "seo.$field" );
+				if ( null !== $error ) {
+					return $error;
+				}
+			}
+
+			return null;
+		}
+
+		foreach ( self::SEO_META_KEYS as $keys ) {
+			$field = array_search( $meta_key, $keys, true );
+			if ( false === $field ) {
+				continue;
+			}
+			if ( ! array_key_exists( $field, $this->seo_meta_fields ) || ! in_array( $field, self::SEO_TEXT_FIELDS, true ) || ! is_string( $meta_value ) ) {
+				return null;
+			}
+
+			return CssGuard::check_seo_text( $meta_value, "seo.$field" );
+		}
+
+		return null;
 	}
 
 	/**
@@ -985,9 +1138,9 @@ final class Content implements Module {
 	 * @param int                        $post_id Post ID.
 	 * @param string                     $source  SEO plugin.
 	 * @param array<string, string|bool> $fields  Fields being written.
-	 * @return string[] Fields the database did not save.
+	 * @return string[]|\WP_Error Fields the database did not save.
 	 */
-	private function write_plugin_robots( int $post_id, string $source, array $fields ): array {
+	private function write_plugin_robots( int $post_id, string $source, array $fields ): array|\WP_Error {
 		if ( 'rankmath' === $source ) {
 			$robots = $this->rank_math_robots( $post_id );
 
@@ -1000,8 +1153,14 @@ final class Content implements Module {
 
 			$requested = array_values( array_intersect( self::SEO_ROBOTS_FIELDS, array_keys( $fields ) ) );
 
-			if ( array() !== $requested && ! $this->update_seo_meta( $post_id, 'rank_math_robots', $robots ) && ! $this->rank_math_holds_robots( $post_id, $robots ) ) {
-				return $requested;
+			if ( array() !== $requested ) {
+				$saved = $this->update_seo_meta( $post_id, 'rank_math_robots', $robots );
+				if ( is_wp_error( $saved ) ) {
+					return $saved;
+				}
+				if ( ! $saved && ! $this->rank_math_holds_robots( $post_id, $robots ) ) {
+					return $requested;
+				}
 			}
 
 			return [];
@@ -1012,8 +1171,11 @@ final class Content implements Module {
 		foreach ( self::SEO_ROBOTS_META_KEYS[ $source ] as $field => $meta_key ) {
 			if ( array_key_exists( $field, $fields ) ) {
 				$off_value = 'yoast' === $source && 'noindex' === $field ? '2' : '';
-
-				if ( ! $this->update_seo_meta( $post_id, $meta_key, $fields[ $field ] ? self::SEO_ROBOTS_ON_VALUE[ $source ] : $off_value ) ) {
+				$saved     = $this->update_seo_meta( $post_id, $meta_key, $fields[ $field ] ? self::SEO_ROBOTS_ON_VALUE[ $source ] : $off_value );
+				if ( is_wp_error( $saved ) ) {
+					return $saved;
+				}
+				if ( ! $saved ) {
 					$failed[] = $field;
 				}
 			}
@@ -1093,8 +1255,9 @@ final class Content implements Module {
 	 * @return true|\WP_Error Error when the database refuses the write or delete, or a newer save keeps the record.
 	 */
 	private function write_slim_seo( int $post_id, array $fields ): bool|\WP_Error {
-		$stored = get_post_meta( $post_id, 'slim_seo', true );
-		$slim   = is_array( $stored ) ? $stored : [];
+		$this->seo_meta_fields = $fields;
+		$stored                = get_post_meta( $post_id, 'slim_seo', true );
+		$slim                  = is_array( $stored ) ? $stored : [];
 
 		foreach ( self::SLIM_SEO_FIELDS as $field => $key ) {
 			if ( ! array_key_exists( $field, $fields ) ) {
@@ -1109,7 +1272,11 @@ final class Content implements Module {
 		}
 
 		if ( array() !== $slim ) {
-			if ( $this->update_seo_meta( $post_id, 'slim_seo', $slim ) ) {
+			$saved = $this->update_seo_meta( $post_id, 'slim_seo', $slim );
+			if ( is_wp_error( $saved ) ) {
+				return $saved;
+			}
+			if ( $saved ) {
 				return true;
 			}
 

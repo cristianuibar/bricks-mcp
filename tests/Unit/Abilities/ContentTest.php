@@ -2097,4 +2097,90 @@ final class ContentTest extends TestCase {
 		$this->assertSame( [ 'description' => 'A roof that lasts' ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
 	}
 
+	/**
+	 * A metadata sanitizer that expands a Yoast description past the size limit after the write-time check refuses the write and keeps the stored row.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_yoast_metadata_sanitizer_cannot_store_an_oversized_description(): void {
+		eval( 'final class WPSEO_Options { public static function get( string $key, mixed $default = null ): mixed { return $default; } }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta( self::POST_ID, '_yoast_wpseo_metadesc', 'Old description' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_post_meta__yoast_wpseo_metadesc', static fn(): string => str_repeat( 'x', 1048577 ) );
+
+		$result = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'description' => 'Fine' ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_css_blocked', $result->get_error_code() );
+		$this->assertSame( [ 'status' => 400, 'path' => 'seo.description', 'pattern' => 'html_size' ], $result->get_error_data() );
+		$this->assertSame( 'Old description', get_post_meta( self::POST_ID, '_yoast_wpseo_metadesc', true ) );
+	}
+
+	/**
+	 * A Slim SEO description write leaves an unrequested styled title alone, and a metadata sanitizer cannot turn that description into a style.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_slim_seo_metadata_sanitizer_cannot_style_the_requested_description(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta(
+			self::POST_ID,
+			'slim_seo',
+			[
+				'title'       => '<span style="color:red">Old</span>',
+				'description' => 'Old description',
+			]
+		);
+		$expand                                  = false;
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'sanitize_post_meta_slim_seo',
+			static function ( mixed $value ) use ( &$expand ): mixed {
+				if ( $expand && is_array( $value ) ) {
+					$value['description'] = '<span style="color:red">x</span>';
+				}
+
+				return $value;
+			}
+		);
+
+		$saved = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'description' => 'Plain description' ],
+			]
+		);
+
+		$this->assertIsArray( $saved );
+		$this->assertSame( 'Plain description', get_post_meta( self::POST_ID, 'slim_seo', true )['description'] );
+		$this->assertSame( '<span style="color:red">Old</span>', get_post_meta( self::POST_ID, 'slim_seo', true )['title'] );
+
+		$expand  = true;
+		$blocked = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'description' => 'Another plain description' ],
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $blocked );
+		$this->assertSame( 'bricks_mcp_css_blocked', $blocked->get_error_code() );
+		$this->assertSame( [ 'status' => 400, 'path' => 'seo.description.styleAttribute.0', 'pattern' => 'seo_style' ], $blocked->get_error_data() );
+		$this->assertSame( 'Plain description', get_post_meta( self::POST_ID, 'slim_seo', true )['description'] );
+		$this->assertSame( '<span style="color:red">Old</span>', get_post_meta( self::POST_ID, 'slim_seo', true )['title'] );
+	}
 }
