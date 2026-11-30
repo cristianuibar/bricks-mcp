@@ -1426,11 +1426,6 @@ final class Media implements Module {
 		// An attachment without a photographer name lacks its attribution. This import names its
 		// upload unsplash-<photoId>, which WordPress stores with the upload itself: such an upload is an unfinished
 		// import even if its pending mark failed. Releases before stored attribution kept the Unsplash file name.
-		$credit = $this->saved_unsplash_credit( $attachment_id );
-		if ( ( null !== $credit && '' !== $credit['name'] ) || is_array( get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) ) ) {
-			return 'credited';
-		}
-
 		// Only this release saves the combined row, and a nameless one there is a provisional credit awaiting the name,
 		// so the attachment is unfinished even when the repair of an older import left no pending mark.
 		$combined    = get_post_meta( $attachment_id, self::UNSPLASH_CREDIT_META_KEY, true );
@@ -1440,6 +1435,12 @@ final class Media implements Module {
 			&& '' === $decoded['name']
 			&& is_string( $decoded['url'] )
 			&& '' !== $decoded['url'];
+
+		// An array-valued legacy URL is kept as it is, unless a provisional credit shows the import awaits its name.
+		$credit = $this->saved_unsplash_credit( $attachment_id );
+		if ( ( null !== $credit && '' !== $credit['name'] ) || ( ! $provisional && is_array( get_post_meta( $attachment_id, self::UNSPLASH_PHOTOGRAPHER_URL_META_KEY, true ) ) ) ) {
+			return 'credited';
+		}
 
 		return ( $provisional && current_user_can( 'edit_post', $attachment_id ) )
 			|| '' !== (string) get_post_meta( $attachment_id, self::UNSPLASH_PENDING_META_KEY, true )
