@@ -1588,6 +1588,72 @@ final class MediaTest extends TestCase {
 	}
 
 	/**
+	 * A legacy URL left as an array by a failed write does not fail the import once the combined credit is saved.
+	 *
+	 * @return void
+	 */
+	public function test_import_unsplash_keeps_saved_credit_when_array_legacy_url_survives(): void {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'secret-unsplash-key' ];
+		$profile                           = 'https://unsplash.com/@pat?utm_source=bricks_mcp&utm_medium=referral';
+		$legacy_url                        = [ 'https://unsplash.com/@pat' ];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 42,
+				'post_type'   => 'attachment',
+				'post_status' => 'inherit',
+			],
+			[
+				'_unsplash_photo_id'         => 'dup_99',
+				'_wp_attached_file'          => '2024/05/photo-1506744038136-46273834b3fb.jpg',
+				'_unsplash_credit'           => (string) wp_json_encode(
+					[
+						'name' => '',
+						'url'  => $profile,
+					],
+					JSON_UNESCAPED_SLASHES
+				),
+				'_unsplash_photographer_url' => $legacy_url,
+			]
+		);
+		$GLOBALS['_bricks_mcp_test_get_posts_return']           = [ 42 ];
+		$GLOBALS['_bricks_mcp_test_media_http_handler']         = static fn(): array => [
+			'response' => [ 'code' => 200 ],
+			'headers'  => [ 'content-type' => 'application/json' ],
+			'body'     => (string) wp_json_encode(
+				[
+					'id'   => 'dup_99',
+					'user' => [
+						'name'  => 'Pat',
+						'links' => [ 'html' => 'https://unsplash.com/@pat' ],
+					],
+				]
+			),
+		];
+		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail'] = [ '_unsplash_photographer_url' ];
+		$warnings = [];
+		set_error_handler(
+			static function ( int $errno, string $errstr ) use ( &$warnings ): bool {
+				$warnings[] = $errstr;
+
+				return true;
+			}
+		);
+		try {
+			$result = wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'dup_99' ] );
+		} finally {
+			restore_error_handler();
+		}
+
+		$this->assertSame( [], $warnings );
+		$this->assertIsArray( $result );
+		$this->assertSame( 42, $result['attachmentId'] );
+		$this->assertSame( 'Pat', $result['photographer'] );
+		$this->assertSame( $profile, $result['photographerUrl'] );
+		$this->assertSame( [ 'name' => 'Pat', 'url' => $profile ], json_decode( (string) get_post_meta( 42, '_unsplash_credit', true ), true ) );
+		$this->assertSame( $legacy_url, get_post_meta( 42, '_unsplash_photographer_url', true ) );
+	}
+
+	/**
 	 * An unfinished import that turns unreadable while Unsplash fails is refused for that, on the original and on a replacement found after it was trashed.
 	 *
 	 * @return void
