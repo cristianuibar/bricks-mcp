@@ -534,17 +534,19 @@ final class Content implements Module {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function update_seo( int $post_id, array $seo ): array|\WP_Error {
-		$source    = $this->detect_seo_source();
-		$requested = $this->sanitize_seo_fields( $seo );
+		$source      = $this->detect_seo_source();
+		$supported   = $this->supported_seo_fields( $source );
+		$known       = array_merge( self::SEO_TEXT_FIELDS, self::SEO_URL_FIELDS, self::SEO_ROBOTS_FIELDS );
+		$present     = array_values( array_intersect( array_keys( $seo ), $known ) );
+		$unsupported = array_values( array_diff( $present, $supported ) );
+		$requested   = $this->sanitize_seo_fields( array_intersect_key( $seo, array_flip( array_diff( $present, $unsupported ) ) ) );
 
 		if ( is_wp_error( $requested ) ) {
 			return $requested;
 		}
 
-		$supported   = $this->supported_seo_fields( $source );
-		$unsupported = array_values( array_diff( array_keys( $requested ), $supported ) );
-		$writable    = array_diff_key( $requested, array_flip( $unsupported ) );
-		$before      = $this->read_seo_fields( $post_id, $source );
+		$writable = $requested;
+		$before   = $this->read_seo_fields( $post_id, $source );
 
 		if ( array() !== $writable ) {
 			$written = $this->write_seo_fields( $post_id, $source, $writable );

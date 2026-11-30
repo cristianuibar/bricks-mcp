@@ -2067,4 +2067,34 @@ final class ContentTest extends TestCase {
 		$this->assertStringNotContainsString( 'null', $stale['fix'] );
 	}
 
+	/**
+	 * An unsupported Twitter title that a later sanitizer turns into a style does not block a Slim SEO description.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_unsupported_twitter_title_does_not_block_a_slim_seo_description(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_text_field', static fn( string $text ): string => html_entity_decode( $text, ENT_QUOTES | ENT_HTML5 ) );
+
+		$result = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [
+					'twitterTitle' => '&lt;span style=&quot;color:red&quot;&gt;T&lt;/span&gt;',
+					'description'  => 'A roof that lasts',
+				],
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( [ 'twitterTitle' ], $result['unsupported'] );
+		$this->assertSame( [ 'description' ], $result['updated'] );
+		$this->assertSame( [ 'description' => 'A roof that lasts' ], get_post_meta( self::POST_ID, 'slim_seo', true ) );
+	}
+
 }
