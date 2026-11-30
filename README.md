@@ -95,7 +95,7 @@ Each ability has a `permission_callback` that mirrors Bricks:
 
 ### SEO plugins and Bricks SEO output
 
-When more than one SEO plugin is active, the SEO abilities read and write the first of Yoast SEO, Rank Math, SEOPress and Slim SEO. The others still print their own tags, and `get-seo` lists them in `audit.activeSeoPlugins` with a `multiple_seo_plugins` warning.
+When more than one SEO plugin is active, the SEO abilities read and write the first of Yoast SEO, Rank Math, SEOPress and Slim SEO. The others may print their own tags, and `get-seo` lists them in `audit.activeSeoPlugins` with a `multiple_seo_plugins` warning.
 
 `focusKeyword` is one string. Rank Math and SEOPress keep several keywords in it separated by commas, and `update-seo` replaces the whole list.
 

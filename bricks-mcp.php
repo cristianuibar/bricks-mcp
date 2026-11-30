@@ -11,7 +11,7 @@
  * Plugin Name:       Bricks MCP Extensions
  * Plugin URI:        https://github.com/cristianuibar/bricks-mcp
  * Description:       Adds SEO, media, template and page-QA abilities to the AI abilities built into Bricks Builder. AI agents reach them through the same MCP connection as Bricks.
- * Version:           2.0.2
+ * Version:           2.0.3
  * Requires at least: 7.1
  * Requires PHP:      8.2
  * Requires Plugins:  mcp-adapter
@@ -32,7 +32,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Plugin version.
-define( 'BRICKS_MCP_VERSION', '2.0.2' );
+define( 'BRICKS_MCP_VERSION', '2.0.3' );
 
 // Minimum PHP version.
 define( 'BRICKS_MCP_MIN_PHP_VERSION', '8.2' );
