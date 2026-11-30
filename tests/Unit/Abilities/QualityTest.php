@@ -402,8 +402,10 @@ final class QualityTest extends TestCase {
 			]
 		);
 		$caption  = $this->element( 'cap003', 'div', [ '_cssId' => 'cart-caption' ] );
+		$starred  = $this->element( 'cap009', 'div', [ '_cssId' => 'rating-caption' ] );
 
 		$caption['children'] = [ 'txt003' ];
+		$starred['children'] = [ 'txt009' ];
 		$this->fake_elements(
 			[
 				$this->element( 'cap001', 'text-basic', [ '_cssId' => 'account-caption', 'text' => ' <span></span> ' ] ),
@@ -413,7 +415,11 @@ final class QualityTest extends TestCase {
 				$this->element( 'cap004', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => 'search-caption' ], [ 'name' => 'aria-label', 'value' => 'Caută' ] ] ] ),
 				$this->element( 'cap005', 'text-basic', [ '_cssId' => 'spaces-caption', 'text' => '<span>&#32;</span>&nbsp;&#x20;&#xA0;' ] ),
 				$this->element( 'cap006', 'text-basic', [ '_cssId' => 'amp-caption', 'text' => '&amp;' ] ),
-				$this->element( 'cap007', 'text', [ 'text' => '<p>Contul meu <span id="inline-caption"> &nbsp;</span><span id="inline-named"><img alt="Coș" src="cart.svg"></span></p>' ] ),
+				$this->element( 'cap007', 'text', [ 'text' => '<p>Contul meu <span id="inline-caption"> &nbsp;</span><span id="inline-named"><img alt="Coș" src="cart.svg"></span><span id="inline-star"><i aria-hidden="true">★</i><b style="display: none">5</b></span></p>' ] ),
+				$this->element( 'cap008', 'text-basic', [ '_cssId' => 'star-caption', 'text' => '<span aria-hidden="true">★</span>' ] ),
+				$starred,
+				$this->element( 'txt009', 'text-basic', [ 'text' => '★★★', '_attributes' => [ [ 'name' => 'aria-hidden', 'value' => 'true' ] ] ] ),
+				$this->element( 'cap010', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span id="deep-caption">Contul meu</span>' ] ),
 				$labelled( 'icon01', 'account-caption' ),
 				$labelled( 'icon02', 'missing-caption' ),
 				$labelled( 'icon03', 'brxe-cap002' ),
@@ -426,6 +432,10 @@ final class QualityTest extends TestCase {
 				$labelled( 'icon10', 'amp-caption' ),
 				$labelled( 'icon11', 'inline-caption', [ 'ariaLabel' => 'My account' ] ),
 				$labelled( 'icon12', 'inline-named' ),
+				$labelled( 'icon13', 'star-caption' ),
+				$labelled( 'icon14', 'inline-star' ),
+				$labelled( 'icon15', 'rating-caption' ),
+				$labelled( 'icon16', 'deep-caption', [ 'ariaLabel' => 'My account' ] ),
 				$this->element(
 					'btn001',
 					'button',
@@ -440,10 +450,13 @@ final class QualityTest extends TestCase {
 
 		$report = $this->diagnose();
 		$fixes  = array_column( $report['issues'], 'fix', 'elementId' );
+		$texts  = array_column( $report['issues'], 'message', 'elementId' );
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'btn001' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'icon13', 'icon14', 'icon15', 'icon16', 'btn001' ] ], $this->ids_by_type( $report ) );
 		$this->assertStringContainsString( 'bricks/update-element for icon07, remove the aria-labelledby entry from _attributes', $fixes['icon07'] );
 		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
+		$this->assertStringContainsString( 'points to text HTML that could not be checked', $texts['icon16'] );
+		$this->assertStringContainsString( 'points only to elements without text', $texts['icon13'] );
 	}
 
 	/**
