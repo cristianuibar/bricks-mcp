@@ -18,6 +18,6 @@
 		"wp-content/mu-plugins": "./mu-plugins"
 	},
 	"lifecycleScripts": {
-		"afterStart": "npx wp-env run cli composer install --working-dir=/var/www/html/wp-content/plugins/bricks-mcp && npx wp-env run cli wp plugin activate mcp-adapter bricks-mcp && npx wp-env run cli wp rewrite structure '/%postname%/'"
+		"afterStart": "npx wp-env run cli bash -c 'COMPOSER_CACHE_DIR=/var/www/html/wp-content/plugins/bricks-mcp/.cache/composer composer install --no-interaction --no-progress --working-dir=/var/www/html/wp-content/plugins/bricks-mcp' && npx wp-env run cli wp plugin activate mcp-adapter bricks-mcp && npx wp-env run cli wp rewrite structure '/%postname%/'"
 	}
 }

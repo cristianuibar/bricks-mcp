@@ -8,11 +8,18 @@ on:
 
 permissions:
   contents: read
+  actions: write
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest
+    env:
+      COMPOSER_CACHE_DIR: ${{ github.workspace }}/.cache/composer
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,6 +34,13 @@ jobs:
           coverage: none
           extensions: dom, mbstring, simplexml, tokenizer, xml, xmlwriter
           tools: composer:v2
+
+      - name: Cache Composer packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
 
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress --no-interaction
@@ -70,6 +84,8 @@ jobs:
     name: Integration Tests (wp-env)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      WP_ENV_HOME: ${{ github.workspace }}/.cache/wp-env
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,6 +96,42 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: npm
+
+      - name: Cache Composer packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/composer
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+
+      - name: Cache wp-env sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.cache/wp-env
+          key: wp-env-${{ runner.os }}-${{ hashFiles('.wp-env.json', 'package-lock.json') }}
+          restore-keys: |
+            wp-env-${{ runner.os }}-
+
+      - name: Drop the restored wp-env config checksum
+        run: |
+          set -euo pipefail
+          if [ -d "$WP_ENV_HOME" ]; then
+            find "$WP_ENV_HOME" -name wp-env-cache.json -delete
+          fi
+
+      - name: Cache wp-env base images
+        id: wp-env-images
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/wp-env-images
+          key: wp-env-images-${{ runner.os }}-${{ hashFiles('.wp-env.json', 'package-lock.json') }}
+
+      - name: Load cached wp-env base images
+        if: steps.wp-env-images.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          docker load -i "${RUNNER_TEMP}/wp-env-images/images.tar"
 
       - name: Install wp-env
         run: npm ci --no-audit --no-fund
@@ -89,3 +141,16 @@ jobs:
 
       - name: Run integration tests
         run: npx wp-env run tests-cli bash -c 'cd /var/www/html/wp-content/plugins/bricks-mcp && BRICKS_MCP_REQUIRE_MCP_ADAPTER=1 php vendor/bin/phpunit'
+
+      - name: Save wp-env base images
+        if: steps.wp-env-images.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/wp-env-images"
+          mapfile -t images < <(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(wordpress|mariadb|mysql):.+' | grep -v ':<none>$' || true)
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "No wordpress or MariaDB images to cache"
+            exit 0
+          fi
+          printf '%s\n' "${images[@]}"
+          docker save -o "${RUNNER_TEMP}/wp-env-images/images.tar" "${images[@]}"
