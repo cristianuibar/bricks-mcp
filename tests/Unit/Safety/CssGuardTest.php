@@ -600,6 +600,47 @@ final class CssGuardTest extends TestCase {
 		);
 	}
 
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_update_seo_refuses_styled_canonical_when_the_provider_stores_it(): void {
+		eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		$ability = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		$styled  = 'https://example.com/<span style="behavior: url(example.htc)">x</span>';
+
+		$result = $ability->execute( [ 'postId' => 42, 'seo' => [ 'canonical' => $styled ] ] );
+
+		self::assertInstanceOf( WP_Error::class, $result );
+		self::assertSame( 'bricks_mcp_css_blocked', $result->get_error_code() );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.canonical.styleAttribute.0', 'pattern' => 'behaviour' ], $result->get_error_data() );
+		self::assertFalse( metadata_exists( 'post', 42, 'slim_seo' ) );
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_update_seo_refuses_styled_canonical_when_the_provider_changes_before_the_write(): void {
+		bricks_mcp_test_add_post( [ 'ID' => 42, 'post_type' => 'page' ] );
+		\Bricks\Capabilities::$can_use_builder = true;
+		$ability                                 = make_safety_ability( 'bricks-mcp/update-seo', ( new Content() )->abilities()['bricks-mcp/update-seo'] );
+		$styled                                  = 'https://example.com/<span style="behavior: url(example.htc)">x</span>';
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_action(
+			'wp_before_execute_ability',
+			static function (): void {
+				eval( 'namespace SlimSEO\MetaTags; final class Title {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+			}
+		);
+
+		$result = $ability->execute( [ 'postId' => 42, 'seo' => [ 'canonical' => $styled ] ] );
+
+		self::assertInstanceOf( WP_Error::class, $result );
+		self::assertSame( 'bricks_mcp_css_blocked', $result->get_error_code() );
+		self::assertSame( [ 'status' => 400, 'path' => 'seo.canonical.styleAttribute.0', 'pattern' => 'behaviour' ], $result->get_error_data() );
+		self::assertFalse( metadata_exists( 'post', 42, 'slim_seo' ) );
+		self::assertSame( '', get_post_meta( 42, '_bricks_page_settings', true ) );
+	}
+
 	public function test_each_before_execute_listener_gets_the_ability_name_and_input(): void {
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		$seen                                    = [];
