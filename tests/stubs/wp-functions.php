@@ -136,7 +136,18 @@ if ( ! function_exists( 'get_option' ) ) {
 
 if ( ! function_exists( 'update_option' ) ) {
 	function update_option( string $option, mixed $value, mixed $autoload = null ): bool {
+		unset( $autoload );
 		$GLOBALS['_bricks_mcp_test_options'][ $option ] = $value;
+		$alloptions = wp_cache_get( 'alloptions', 'options' );
+		if ( is_array( $alloptions ) && array_key_exists( $option, $alloptions ) ) {
+			$alloptions[ $option ] = maybe_serialize( $value );
+			wp_cache_set( 'alloptions', $alloptions, 'options' );
+		}
+		$notoptions = wp_cache_get( 'notoptions', 'options' );
+		if ( is_array( $notoptions ) && isset( $notoptions[ $option ] ) ) {
+			unset( $notoptions[ $option ] );
+			wp_cache_set( 'notoptions', $notoptions, 'options' );
+		}
 		return true;
 	}
 }
@@ -174,6 +185,27 @@ if ( ! function_exists( 'wp_cache_incr' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_cache_get' ) ) {
+	function wp_cache_get( int|string $key, string $group = '', bool $force = false, ?bool &$found = null ): mixed {
+		unset( $force );
+		$full_key = $group . ':' . $key;
+		if ( ! array_key_exists( $full_key, $GLOBALS['_bricks_mcp_test_cache'] ) ) {
+			$found = false;
+			return false;
+		}
+		$found = true;
+		return $GLOBALS['_bricks_mcp_test_cache'][ $full_key ];
+	}
+}
+
+if ( ! function_exists( 'wp_cache_set' ) ) {
+	function wp_cache_set( int|string $key, mixed $data, string $group = '', int $expire = 0 ): bool {
+		unset( $expire );
+		$GLOBALS['_bricks_mcp_test_cache'][ $group . ':' . $key ] = $data;
+		return true;
+	}
+}
+
 if ( ! function_exists( 'wp_cache_delete' ) ) {
 	function wp_cache_delete( int|string $key, string $group = '' ): bool {
 		$full_key = $group . ':' . $key;
@@ -201,6 +233,40 @@ if ( ! function_exists( 'wp_using_ext_object_cache' ) ) {
 			$GLOBALS['_bricks_mcp_test_ext_object_cache'] = $using;
 		}
 		return (bool) ( $GLOBALS['_bricks_mcp_test_ext_object_cache'] ?? false );
+	}
+}
+
+if ( ! function_exists( 'is_multisite' ) ) {
+	function is_multisite(): bool {
+		return (bool) ( $GLOBALS['_bricks_mcp_test_is_multisite'] ?? false );
+	}
+}
+
+if ( ! function_exists( 'get_current_network_id' ) ) {
+	function get_current_network_id(): int {
+		return (int) ( $GLOBALS['_bricks_mcp_test_network_id'] ?? 1 );
+	}
+}
+
+if ( ! function_exists( 'maybe_unserialize' ) ) {
+	function maybe_unserialize( mixed $data ): mixed {
+		if ( ! is_string( $data ) ) {
+			return $data;
+		}
+		$trimmed = trim( $data );
+		$length  = strlen( $trimmed );
+		$first   = $length > 0 ? $trimmed[0] : '';
+		$last    = $length > 0 ? $trimmed[ $length - 1 ] : '';
+		$typed   = ( 'N' === $first && ';' === $last )
+			|| ( in_array( $first, [ 'b', 'i', 'd', 's', 'a', 'O', 'C' ], true ) && ':' === ( $trimmed[1] ?? '' ) && ( ';' === $last || '}' === $last ) );
+		if ( ! $typed ) {
+			return $data;
+		}
+		$value = unserialize( $trimmed );
+		if ( false === $value && 'b:0;' !== $trimmed ) {
+			return $data;
+		}
+		return $value;
 	}
 }
 
@@ -243,25 +309,126 @@ if ( ! function_exists( 'delete_transient' ) ) {
 // Error / sanitization / i18n helpers.
 // ---------------------------------------------------------------------------
 $GLOBALS['_bricks_mcp_test_site_transients'] = [];
+$GLOBALS['_bricks_mcp_test_sitemeta_count']  = [];
+
+if ( ! function_exists( 'bricks_mcp_test_cached_option' ) ) {
+	/**
+	 * Option value the way get_option() reads it: alloptions, then notoptions, then the row.
+	 *
+	 * @param string $option Option name.
+	 * @return mixed
+	 */
+	function bricks_mcp_test_cached_option( string $option ): mixed {
+		$alloptions = wp_cache_get( 'alloptions', 'options' );
+		if ( is_array( $alloptions ) && array_key_exists( $option, $alloptions ) ) {
+			return maybe_unserialize( $alloptions[ $option ] );
+		}
+		$notoptions = wp_cache_get( 'notoptions', 'options' );
+		if ( is_array( $notoptions ) && isset( $notoptions[ $option ] ) ) {
+			return false;
+		}
+		return get_option( $option );
+	}
+}
+
+if ( ! function_exists( 'bricks_mcp_test_network_option' ) ) {
+	/**
+	 * Network option the way get_network_option() reads it, including the missing-option cache.
+	 *
+	 * @param string $option Option name.
+	 * @return mixed
+	 */
+	function bricks_mcp_test_network_option( string $option ): mixed {
+		$network_id = (int) get_current_network_id();
+		$notoptions = wp_cache_get( $network_id . ':notoptions', 'site-options' );
+		if ( is_array( $notoptions ) && isset( $notoptions[ $option ] ) ) {
+			return false;
+		}
+		$found  = false;
+		$cached = wp_cache_get( $network_id . ':' . $option, 'site-options', false, $found );
+		if ( $found && false !== $cached ) {
+			return $cached;
+		}
+		if ( ! array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+			return false;
+		}
+		return $GLOBALS['_bricks_mcp_test_options'][ $option ];
+	}
+}
+
+if ( ! function_exists( 'bricks_mcp_test_write_network_option' ) ) {
+	/**
+	 * Update a network option, or insert one the way add_network_option() does.
+	 *
+	 * A notoptions hit skips the existence check. sitemeta has no unique key, so
+	 * that insert adds a row beside one a concurrent request already stored.
+	 *
+	 * @param string $option Option name.
+	 * @param mixed  $value  Option value.
+	 * @return bool
+	 */
+	function bricks_mcp_test_write_network_option( string $option, mixed $value ): bool {
+		$network_id = (int) get_current_network_id();
+		if ( false === bricks_mcp_test_network_option( $option ) ) {
+			if ( array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+				$GLOBALS['_bricks_mcp_test_sitemeta_count'][ $option ] = ( $GLOBALS['_bricks_mcp_test_sitemeta_count'][ $option ] ?? 1 ) + 1;
+			} else {
+				$GLOBALS['_bricks_mcp_test_options'][ $option ]        = $value;
+				$GLOBALS['_bricks_mcp_test_sitemeta_count'][ $option ] = 1;
+			}
+		} else {
+			$GLOBALS['_bricks_mcp_test_options'][ $option ]        = $value;
+			$GLOBALS['_bricks_mcp_test_sitemeta_count'][ $option ] ??= 1;
+		}
+		wp_cache_set( $network_id . ':' . $option, $value, 'site-options' );
+		$notoptions = wp_cache_get( $network_id . ':notoptions', 'site-options' );
+		if ( is_array( $notoptions ) && isset( $notoptions[ $option ] ) ) {
+			unset( $notoptions[ $option ] );
+			wp_cache_set( $network_id . ':notoptions', $notoptions, 'site-options' );
+		}
+		return true;
+	}
+}
 
 if ( ! function_exists( 'get_site_transient' ) ) {
 	function get_site_transient( string $transient ): mixed {
 		// WordPress filters the stored value through "site_transient_{$transient}".
-		return bricks_mcp_test_run_filter( "site_transient_{$transient}", $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] ?? false, $transient );
+		if ( wp_using_ext_object_cache() ) {
+			$stored = $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] ?? false;
+		} elseif ( is_multisite() ) {
+			$stored = bricks_mcp_test_network_option( '_site_transient_' . $transient );
+		} else {
+			$stored = bricks_mcp_test_cached_option( '_site_transient_' . $transient );
+		}
+		return bricks_mcp_test_run_filter( "site_transient_{$transient}", $stored, $transient );
 	}
 }
 
 if ( ! function_exists( 'set_site_transient' ) ) {
 	function set_site_transient( string $transient, mixed $value, int $expiration = 0 ): bool {
-		$GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] = $value;
+		unset( $expiration );
+		if ( wp_using_ext_object_cache() ) {
+			$GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] = $value;
+			wp_cache_set( $transient, $value, 'site-transient' );
+			return true;
+		}
+		$option = '_site_transient_' . $transient;
+		if ( is_multisite() ) {
+			return bricks_mcp_test_write_network_option( $option, $value );
+		}
+		update_option( $option, $value );
 		return true;
 	}
 }
 
 if ( ! function_exists( 'delete_site_transient' ) ) {
 	function delete_site_transient( string $transient ): bool {
-		unset( $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] );
-		return true;
+		if ( wp_using_ext_object_cache() ) {
+			unset( $GLOBALS['_bricks_mcp_test_site_transients'][ $transient ] );
+			wp_cache_delete( $transient, 'site-transient' );
+			return true;
+		}
+		return delete_option( '_site_transient_' . $transient );
 	}
 }
 

@@ -206,6 +206,12 @@ if ( ! class_exists( 'wpdb' ) ) {
 		/** @var string */
 		public string $postmeta = 'wp_postmeta';
 
+		/** @var string */
+		public string $options = 'wp_options';
+
+		/** @var string */
+		public string $sitemeta = 'wp_sitemeta';
+
 		/** @var string Character set of the meta_value column: utf8mb4 or latin1. */
 		public string $meta_value_charset = 'utf8mb4';
 
@@ -286,6 +292,25 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
+		 * Read one option or site-meta value, serialized as MySQL returns it.
+		 *
+		 * @param string $query Prepared SELECT.
+		 * @return object|null Row with option_value, or null when the row is absent.
+		 */
+		public function get_row( string $query ): ?object {
+			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
+			$option = preg_quote( $this->options, '/' );
+			$site   = preg_quote( $this->sitemeta, '/' );
+			if ( preg_match( "/^\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:{$option})\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s+LIMIT\\s+1\\s*$/i", $query, $matches ) ) {
+				return $this->stored_option_row( stripslashes( $matches[1] ) );
+			}
+			if ( preg_match( "/^\\s*SELECT\\s+meta_value\\s+AS\\s+option_value\\s+FROM\\s+(?-i:{$site})\\s+WHERE\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+site_id\\s*=\\s*(\\d+)\\s+LIMIT\\s+1\\s*$/i", $query, $matches ) ) {
+				return $this->stored_option_row( stripslashes( $matches[1] ) );
+			}
+			throw new LogicException( "Unsupported query: {$query}" );
+		}
+
+		/**
 		 * Run a post meta DELETE on post_id, meta_key and meta_value; any other query fails the test.
 		 *
 		 * Like MySQL, keywords ignore letter case and whitespace is optional inside parentheses and around "=";
@@ -295,6 +320,10 @@ if ( ! class_exists( 'wpdb' ) ) {
 		 * @return int|false Rows deleted.
 		 */
 		public function query( string $query ): int|false {
+			$replaced = $this->replace_option_if_unchanged( $query );
+			if ( null !== $replaced ) {
+				return $replaced;
+			}
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$table  = preg_quote( $this->postmeta, '/' );
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
@@ -312,6 +341,60 @@ if ( ! class_exists( 'wpdb' ) ) {
 				$value = mb_convert_encoding( $value, 'UTF-8', 'Windows-1252' );
 			}
 			return $this->delete_post_meta_row( (int) $matches[1], stripslashes( $matches[2] ), $value, $binary );
+		}
+
+		/**
+		 * The option row as a SELECT would return it, or null when it is not stored.
+		 *
+		 * @param string $option_name Option or site-meta key.
+		 * @return object|null
+		 */
+		protected function stored_option_row( string $option_name ): ?object {
+			if ( ! array_key_exists( $option_name, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+				return null;
+			}
+			return (object) [
+				'option_value' => (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_options'][ $option_name ] ),
+			];
+		}
+
+		/**
+		 * Conditional UPDATE of an option or site-meta value. Null when $query is not that statement.
+		 *
+		 * Like the post-meta DELETE, the value comparison is binary, so a concurrent write of other bytes does not match.
+		 *
+		 * @param string $query Prepared UPDATE.
+		 * @return int|null Rows changed, 0 when the stored bytes differ, null for a different statement.
+		 */
+		protected function replace_option_if_unchanged( string $query ): ?int {
+			$quoted  = "'((?:[^'\\\\]|\\\\.)*)'";
+			$utf8    = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
+			$options = preg_quote( $this->options, '/' );
+			$site    = preg_quote( $this->sitemeta, '/' );
+			$name    = null;
+			$new     = null;
+			$expected = null;
+			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$options})\\s+SET\\s+option_value\\s*=\\s*{$quoted}\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'option_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
+				$new      = stripslashes( $matches[1] );
+				$name     = stripslashes( $matches[2] );
+				$expected = stripslashes( $matches[3] );
+			} elseif ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$site})\\s+SET\\s+meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+site_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
+				$new      = stripslashes( $matches[1] );
+				$name     = stripslashes( $matches[3] );
+				$expected = stripslashes( $matches[4] );
+			}
+			if ( null === $name || null === $new || null === $expected ) {
+				return null;
+			}
+			if ( ! array_key_exists( $name, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+				return 0;
+			}
+			$stored = (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_options'][ $name ] );
+			if ( $stored !== $expected ) {
+				return 0;
+			}
+			$GLOBALS['_bricks_mcp_test_options'][ $name ] = maybe_unserialize( $new );
+			return 1;
 		}
 
 		/**

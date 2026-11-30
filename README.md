@@ -23,7 +23,7 @@ https://your-site.com/wp-json/mcp/mcp-adapter-default-server
 2. Install and activate the MCP Adapter plugin.
 3. Download the ZIP of the newest **2.x** release from the [GitHub Releases](https://github.com/cristianuibar/bricks-mcp/releases) list, then use Plugins > Add New > Upload Plugin and activate it. Do not take the release marked "Latest": that is the 1.5.x bridge (see [Releases](#releases)).
 
-The plugin folder and slug stay `bricks-mcp`. New releases appear in the normal WordPress update screen. The updater reads GitHub Releases and verifies the ZIP's SHA-256 checksum before WordPress installs it.
+The plugin folder and slug stay `bricks-mcp`. New releases appear in the normal WordPress update screen. The updater reads GitHub Releases and verifies the ZIP's SHA-256 checksum before WordPress installs it. Deactivating the plugin removes its cached update offer. A persistent object cache cannot edit that one entry, so when this plugin has an offer the whole plugin-update cache is cleared until the next update check.
 
 ## Connect your AI client
 
@@ -126,7 +126,7 @@ Version 2.0 is a breaking change.
 |---|---|
 | `content` read page elements | `bricks/get-page-elements` |
 | `get_site_info` | `bricks/get-system-information` |
-| `get_builder_guide` | `bricks/start-here`, `bricks/get-builder-guide`, `bricks-mcp/get-guide` |
+| `get_builder_guide` | `bricks/start-here`, `bricks/get-builder-guide`, resource `bricks-mcp://guide` (ability `bricks-mcp/get-guide`) |
 | `wordpress` | `bricks/find-post` |
 | `bricks` enable or disable the editor | `bricks-mcp/set-editor-mode` |
 | `bricks` global settings | `bricks/get-global-settings`, `bricks/set-global-settings` |
@@ -153,7 +153,7 @@ Version 2.0 is a breaking change.
 | `font` | `bricks-mcp/list-adobe-fonts`, `bricks-mcp/update-font-settings` |
 | `code` page CSS and scripts | `bricks/set-page-settings` with `customCss`, `customScriptsHeader`, `customScriptsBodyHeader` or `customScriptsBodyFooter` |
 
-Abilities do not appear one by one in your client's tool list. The adapter's default server, `mcp-adapter-default-server` at `/wp-json/mcp/mcp-adapter-default-server`, lists three tools: call `mcp-adapter-discover-abilities` for the live list of abilities, including `bricks/get-page-elements` and the other `bricks/*` abilities, `mcp-adapter-get-ability-info` for an ability's inputs and `mcp-adapter-execute-ability` to run it. A `bricks/*` ability is listed only when it is enabled under Bricks > Settings > AI.
+Abilities do not appear one by one in your client's tool list. The adapter's default server, `mcp-adapter-default-server` at `/wp-json/mcp/mcp-adapter-default-server`, lists three tools: call `mcp-adapter-discover-abilities` for the live list of abilities, including `bricks/get-page-elements` and the other `bricks/*` abilities, `mcp-adapter-get-ability-info` for an ability's inputs and `mcp-adapter-execute-ability` to run it. A `bricks/*` ability is listed only when it is enabled under Bricks > Settings > AI. `mcp-adapter-discover-abilities` does not list `bricks-mcp/get-guide`. Open the resource `bricks-mcp://guide`, or call `mcp-adapter-get-ability-info` or `mcp-adapter-execute-ability` with `bricks-mcp/get-guide`.
 
 ## Local development
 
@@ -165,6 +165,16 @@ npm start
 ```
 
 `.wp-env.json` starts WordPress 7.1 with PHP 8.2, installs `mcp-adapter` 0.7.2 from WordPress.org, maps `mu-plugins/`, writes the WordPress debug log to `logs/debug.log` (`logs/.htaccess` keeps it from being served over HTTP) and activates both plugins. Local site: http://localhost:8888 (admin / password).
+
+If `logs/` is root-owned, or `logs/debug.log` is a directory, an older file mount left it that way and PHP cannot create the log file. Make `logs/` writable by your user, move a `debug.log` directory aside, and start again:
+
+```bash
+sudo chown -R "$USER": logs
+if [ -d logs/debug.log ]; then mv logs/debug.log logs/debug.log.dir; fi
+npm start
+```
+
+After the first log entry, `logs/debug.log` is a file you can read. If it is missing or still a directory, `logs/` is not writable by the user running WordPress.
 
 Bricks is a paid theme and is not in the repository. Add it with a `.wp-env.override.json` next to `.wp-env.json` that points to a local copy:
 

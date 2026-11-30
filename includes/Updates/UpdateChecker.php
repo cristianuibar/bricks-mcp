@@ -430,24 +430,212 @@ final class UpdateChecker {
 	}
 
 	/**
-	 * Remove this plugin's offer from WordPress's cached plugin updates.
+	 * Remove this plugin's entries from WordPress's cached plugin updates.
 	 *
 	 * Runs on plugin deactivation: an inactive plugin loads no verifier, so a
 	 * cached offer must not stay installable.
 	 *
-	 * The cached updates are deleted, not rewritten without the offer: writing back
-	 * the copy read here would replace offers a concurrent update check stored in
-	 * the meantime with older ones. WordPress checks all plugins again on its next
-	 * update check (the Plugins screen deactivation returns to runs one).
-	 *
 	 * @return void
 	 */
 	public static function forget_update_offer(): void {
-		$updates = get_site_transient( 'update_plugins' );
-
-		if ( is_object( $updates ) && isset( $updates->response[ BRICKS_MCP_PLUGIN_BASENAME ] ) ) {
-			delete_site_transient( 'update_plugins' );
+		if ( function_exists( 'wp_installing' ) && wp_installing() ) {
+			return;
 		}
+
+		if ( wp_using_ext_object_cache() ) {
+			if ( self::cached_update_offers_plugin( wp_cache_get( 'update_plugins', 'site-transient' ) ) ) {
+				delete_site_transient( 'update_plugins' );
+			}
+			return;
+		}
+
+		$option_name = '_site_transient_update_plugins';
+
+		for ( $attempt = 0; $attempt < 3; ++$attempt ) {
+			$raw = self::read_raw_update_plugins_option( $option_name );
+			if ( ! is_string( $raw ) ) {
+				return;
+			}
+
+			$updates = maybe_unserialize( $raw );
+			if ( ! self::drop_cached_plugin_entries( $updates ) ) {
+				self::refresh_update_plugins_option_cache( $option_name, $updates );
+				return;
+			}
+
+			$replaced = self::replace_update_plugins_option( $option_name, $raw, $updates );
+			if ( false === $replaced ) {
+				return;
+			}
+			if ( $replaced > 0 ) {
+				self::refresh_update_plugins_option_cache( $option_name, $updates );
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Whether the cached update record offers an installable release of this plugin.
+	 *
+	 * @param mixed $updates Value of the update_plugins site transient.
+	 * @return bool
+	 */
+	private static function cached_update_offers_plugin( mixed $updates ): bool {
+		return is_object( $updates )
+			&& isset( $updates->response )
+			&& is_array( $updates->response )
+			&& array_key_exists( BRICKS_MCP_PLUGIN_BASENAME, $updates->response );
+	}
+
+	/**
+	 * Drop this plugin from the response and no_update lists of a cached update record.
+	 *
+	 * @param mixed $updates Value of the update_plugins site transient.
+	 * @return bool Whether an entry was removed.
+	 */
+	private static function drop_cached_plugin_entries( mixed $updates ): bool {
+		if ( ! is_object( $updates ) ) {
+			return false;
+		}
+
+		$removed = false;
+
+		foreach ( [ 'response', 'no_update' ] as $bucket ) {
+			if ( ! isset( $updates->{$bucket} ) || ! is_array( $updates->{$bucket} ) || ! array_key_exists( BRICKS_MCP_PLUGIN_BASENAME, $updates->{$bucket} ) ) {
+				continue;
+			}
+
+			unset( $updates->{$bucket}[ BRICKS_MCP_PLUGIN_BASENAME ] );
+			$removed = true;
+		}
+
+		return $removed;
+	}
+
+	/**
+	 * Raw option_value or meta_value of the update_plugins site transient.
+	 *
+	 * @param string $option_name Option name (`_site_transient_update_plugins`).
+	 * @return string|null Serialized stored value, or null when the row is absent.
+	 */
+	private static function read_raw_update_plugins_option( string $option_name ): ?string {
+		global $wpdb;
+
+		if ( is_multisite() ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- get_site_option() applies filters and does not return the stored bytes.
+			$row = $wpdb->get_row(
+				$wpdb->prepare(
+					"SELECT meta_value AS option_value FROM {$wpdb->sitemeta} WHERE meta_key = %s AND site_id = %d LIMIT 1",
+					$option_name,
+					(int) get_current_network_id()
+				)
+			);
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- get_option() applies filters and does not return the stored bytes.
+			$row = $wpdb->get_row(
+				$wpdb->prepare(
+					"SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1",
+					$option_name
+				)
+			);
+		}
+
+		if ( ! is_object( $row ) || ! is_string( $row->option_value ) ) {
+			return null;
+		}
+
+		return $row->option_value;
+	}
+
+	/**
+	 * Replace the stored transient when it still holds $expected_raw.
+	 *
+	 * @param string $option_name  Option name (`_site_transient_update_plugins`).
+	 * @param string $expected_raw Serialized value read before the update.
+	 * @param object $updates      Transient value with this plugin removed.
+	 * @return int|false Rows changed, 0 when a concurrent write kept the row, false when the database refused the UPDATE.
+	 */
+	private static function replace_update_plugins_option( string $option_name, string $expected_raw, object $updates ): int|false {
+		global $wpdb;
+
+		$serialized = maybe_serialize( $updates );
+
+		if ( is_multisite() ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_site_option() cannot match the previous value in its UPDATE.
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$wpdb->sitemeta} SET meta_value = %s WHERE site_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+					$serialized,
+					(int) get_current_network_id(),
+					$option_name,
+					$expected_raw
+				)
+			);
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_option() cannot match the previous value in its UPDATE.
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST( CONVERT( option_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+					$serialized,
+					$option_name,
+					$expected_raw
+				)
+			);
+		}
+
+		return false === $result ? false : (int) $result;
+	}
+
+	/**
+	 * Point the option cache at the value just written and drop the negative cache.
+	 *
+	 * @param string $option_name Option name (`_site_transient_update_plugins`).
+	 * @param mixed  $updates     Value stored for the option.
+	 * @return void
+	 */
+	private static function refresh_update_plugins_option_cache( string $option_name, mixed $updates ): void {
+		if ( is_multisite() ) {
+			$network_id = (int) get_current_network_id();
+			if ( is_object( $updates ) ) {
+				wp_cache_set( $network_id . ':' . $option_name, $updates, 'site-options' );
+			} else {
+				wp_cache_delete( $network_id . ':' . $option_name, 'site-options' );
+			}
+			self::unset_notoptions( $network_id . ':notoptions', 'site-options', $option_name );
+			return;
+		}
+
+		wp_cache_delete( $option_name, 'options' );
+		self::unset_notoptions( 'notoptions', 'options', $option_name );
+
+		$alloptions = wp_cache_get( 'alloptions', 'options' );
+		if ( ! is_array( $alloptions ) || ! array_key_exists( $option_name, $alloptions ) ) {
+			return;
+		}
+		if ( is_object( $updates ) ) {
+			$alloptions[ $option_name ] = maybe_serialize( $updates );
+		} else {
+			unset( $alloptions[ $option_name ] );
+		}
+		wp_cache_set( 'alloptions', $alloptions, 'options' );
+	}
+
+	/**
+	 * Remove one option from a negative-cache map.
+	 *
+	 * @param string $cache_key   Cache key of the notoptions map.
+	 * @param string $group       Cache group.
+	 * @param string $option_name Option name stored in the map.
+	 * @return void
+	 */
+	private static function unset_notoptions( string $cache_key, string $group, string $option_name ): void {
+		$notoptions = wp_cache_get( $cache_key, $group );
+		if ( ! is_array( $notoptions ) || ! isset( $notoptions[ $option_name ] ) ) {
+			return;
+		}
+
+		unset( $notoptions[ $option_name ] );
+		wp_cache_set( $cache_key, $notoptions, $group );
 	}
 
 	/**

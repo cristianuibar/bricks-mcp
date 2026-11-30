@@ -581,24 +581,133 @@ final class UpdateCheckerTest extends TestCase {
 	}
 
 	/**
-	 * Test: deactivating the plugin drops its cached update offer (an inactive plugin
-	 * loads no verifier) by clearing WordPress's cached updates, so the next update
-	 * check rebuilds them, and never writes back an older copy over offers a
-	 * concurrent cron check stored meanwhile.
+	 * Test: deactivation drops only this plugin's cached update entries.
 	 *
-	 * Runs bricks-mcp.php in a separate PHP process.
+	 * An inactive plugin loads no verifier, so its offer must not stay installable.
+	 * Other plugins stay in response and no_update.
+	 *
+	 * Runs the plugin's deactivation hook in a separate PHP process.
 	 *
 	 * @return void
 	 */
 	public function test_deactivation_removes_cached_update_offer(): void {
-		foreach ( [ 'concurrent-refresh', '' ] as $scenario ) {
-			$output = [];
-			$status = 1;
-			exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/deactivation.php' ) . ' ' . escapeshellarg( $scenario ) . ' 2>&1', $output, $status );
+		$this->assertSame(
+			[
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			$this->run_deactivation_fixture( '' )
+		);
+	}
 
-			$this->assertSame( 0, $status, implode( "\n", $output ) );
-			$this->assertSame( [ 'offers' => null ], json_decode( implode( "\n", $output ), true ), "Scenario '{$scenario}' left cached offers." );
-		}
+	/**
+	 * Test: an offer published during the read that supplies the write is kept.
+	 *
+	 * The read still returns the previous row. Writing that row back would roll
+	 * the other plugin from 1.0.1 to 1.0.0.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_keeps_offer_published_during_final_read(): void {
+		$this->assertSame(
+			[
+				'response'  => [ 'other/other.php' => '1.0.1' ],
+				'no_update' => null,
+			],
+			$this->run_deactivation_fixture( 'final-read' )
+		);
+	}
+
+	/**
+	 * Test: a site_transient_update_plugins filter is not written into storage.
+	 *
+	 * The filter swaps the other plugin's stored 1.0.0 offer for a beta while
+	 * this plugin is still listed, which is what makes deactivation persist it.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_does_not_store_filtered_plugin_offer(): void {
+		$this->assertSame(
+			[
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			$this->run_deactivation_fixture( 'filtered-offer' )
+		);
+	}
+
+	/**
+	 * Test: a persistent object cache cannot compare and swap, so an offer for
+	 * this plugin clears the whole update list. Other plugins stay when this
+	 * plugin has no offer.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_clears_external_object_cache_when_this_plugin_has_an_offer(): void {
+		$this->assertSame(
+			[
+				'response'  => null,
+				'no_update' => null,
+			],
+			$this->run_deactivation_fixture( 'ext-object-cache' )
+		);
+		$this->assertSame(
+			[
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			$this->run_deactivation_fixture( 'ext-object-cache-others' )
+		);
+	}
+
+	/**
+	 * Test: deactivation drops a stale "option missing" cache, on one site and
+	 * on multisite, including when a retry finds the offer already gone.
+	 *
+	 * The following read returns the row, and the following write updates that
+	 * row instead of inserting a second sitemeta row.
+	 *
+	 * @return void
+	 */
+	public function test_deactivation_serves_the_stored_row_after_a_stale_miss(): void {
+		$written = [
+			'read'   => [
+				'response'  => [ 'other/other.php' => '1.0.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			'stored' => [
+				'response'  => [ 'other/other.php' => '1.2.0' ],
+				'no_update' => [ 'third/third.php' => '3.0.0' ],
+			],
+			'rows'   => 1,
+		];
+
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache' ) );
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache-site' ) );
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache-autoload' ) );
+		$written['read'] = [
+			'response'  => [ 'other/other.php' => '1.0.1' ],
+			'no_update' => null,
+		];
+		$this->assertSame( $written, $this->run_deactivation_fixture( 'stale-negative-cache-retry' ) );
+	}
+
+	/**
+	 * Run the deactivation fixture and return the stored update buckets.
+	 *
+	 * @param string $scenario Fixture argument.
+	 * @return array<string, mixed>
+	 */
+	private function run_deactivation_fixture( string $scenario ): array {
+		$output = [];
+		$status = 1;
+		exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/deactivation.php' ) . ' ' . escapeshellarg( $scenario ) . ' 2>&1', $output, $status );
+
+		$this->assertSame( 0, $status, implode( "\n", $output ) );
+		$decoded = json_decode( implode( "\n", $output ), true );
+		$this->assertIsArray( $decoded );
+
+		return $decoded;
 	}
 
 	/**
