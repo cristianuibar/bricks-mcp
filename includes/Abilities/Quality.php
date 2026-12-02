@@ -42,6 +42,9 @@ final class Quality implements Module {
 
 	private const INVALID_ID = '(invalid id)';
 
+	// A literal link fragment: the URL characters esc_url() keeps, without the "%" of an encoded fragment, the braces of dynamic data or quotes.
+	private const LITERAL_FRAGMENT_PATTERN = '/^[A-Za-z0-9_.~+?#=!&;,\/:@$|*()\[\]-]{1,64}\z/';
+
 	// An opening shortcode tag; an escaped [[tag]] is literal text and is skipped. Group 1 is the tag.
 	private const SHORTCODE_PATTERN = '/(?<!\[)\[([A-Za-z][A-Za-z0-9_-]{0,63})(?=[\s\]\/])/';
 
@@ -1132,8 +1135,8 @@ final class Quality implements Module {
 		$url      = is_string( $link['url'] ?? null ) ? trim( $link['url'] ) : '';
 		$fragment = substr( $url, 1 );
 
-		// Only a plain id is checked, so dynamic data and encoded fragments are skipped and the message prints safe text. "#top" scrolls to the top without a target.
-		if ( ! str_starts_with( $url, '#' ) || 1 !== preg_match( self::PRINTABLE_ID_PATTERN, $fragment ) || 'top' === strtolower( $fragment ) || array_key_exists( $fragment, $labels['ids'] ?? [] ) ) {
+		// Only a literal fragment is checked, so dynamic data and encoded fragments are skipped and the message prints safe text. "#top" scrolls to the top without a target.
+		if ( ! str_starts_with( $url, '#' ) || 1 !== preg_match( self::LITERAL_FRAGMENT_PATTERN, $fragment ) || 'top' === strtolower( $fragment ) || array_key_exists( $fragment, $labels['ids'] ?? [] ) ) {
 			return [];
 		}
 
