@@ -1147,7 +1147,7 @@ final class Quality implements Module {
 				'warning',
 				'dangling_fragment',
 				sprintf( 'Element %1$s (%2$s) links to "#%3$s", but no element on this page has the id "%3$s", so the link scrolls nowhere. Ignore this when the target is in the header or footer template.', $id, $name, $fragment ),
-				sprintf( 'Call bricks/update-element for %1$s and set %2$s.url to "#brxe-" plus the id of the target element, or to its _cssId when it has one. Send the complete current %2$s with the change.', $id, $setting )
+				sprintf( 'Call bricks/update-element for %1$s and set %2$s.url to "#" plus the _cssId of the target element when it has one, for example "#pricing", else to "#brxe-" plus its element id. Send the complete current %2$s with the change.', $id, $setting )
 			),
 		];
 	}
