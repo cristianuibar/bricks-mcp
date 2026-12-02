@@ -671,9 +671,8 @@ final class Quality implements Module {
 	 * @return array<int, array<string, mixed>>
 	 */
 	private function lint_elements( array $elements, array $context ): array {
-		$ids     = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
-		$anchors = $this->anchor_ids( $elements );
-		$issues  = [];
+		$ids    = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
+		$issues = [];
 
 		$this->prime_image_alts( $elements );
 
@@ -695,7 +694,7 @@ final class Quality implements Module {
 				$this->lint_mobile_padding( $id, $name, $settings, $context['breakpoints'] ),
 				$this->lint_link_name( $id, $name, $settings, $labels ),
 				$this->lint_placeholder_link( $id, $name, $settings ),
-				$this->lint_dangling_fragment( $id, $name, $settings, $anchors ),
+				$this->lint_dangling_fragment( $id, $name, $settings, $labels ),
 				$this->lint_logo_text( $id, $name, $settings )
 			);
 		}
@@ -1115,15 +1114,15 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Links to a same-page fragment that no element on the page renders as its id.
+	 * Links to a same-page fragment that no element on the page, nor the HTML in its text, renders as an id.
 	 *
 	 * @param string               $id       Element ID.
 	 * @param string               $name     Element type.
 	 * @param array<string, mixed> $settings Element settings.
-	 * @param array<string, int>   $anchors  HTML ids the page renders, as keys.
+	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
 	 * @return array<int, array<string, mixed>>
 	 */
-	private function lint_dangling_fragment( string $id, string $name, array $settings, array $anchors ): array {
+	private function lint_dangling_fragment( string $id, string $name, array $settings, array $labels ): array {
 		$link = 'image' !== $name || 'url' === ( $settings['link'] ?? null ) ? $this->link_of( $name, $settings ) : null;
 
 		if ( null === $link || ! in_array( $link['type'] ?? 'external', [ '', 'external' ], true ) || $this->has_click_interaction( $settings ) ) {
@@ -1134,7 +1133,12 @@ final class Quality implements Module {
 		$fragment = substr( $url, 1 );
 
 		// Only a plain id is checked, so dynamic data and encoded fragments are skipped and the message prints safe text. "#top" scrolls to the top without a target.
-		if ( ! str_starts_with( $url, '#' ) || 1 !== preg_match( self::PRINTABLE_ID_PATTERN, $fragment ) || 'top' === strtolower( $fragment ) || isset( $anchors[ $fragment ] ) ) {
+		if ( ! str_starts_with( $url, '#' ) || 1 !== preg_match( self::PRINTABLE_ID_PATTERN, $fragment ) || 'top' === strtolower( $fragment ) || array_key_exists( $fragment, $labels['ids'] ?? [] ) ) {
+			return [];
+		}
+
+		// Text HTML that could not be parsed may hold the target, so a fragment that occurs in it is not reported.
+		if ( [] !== array_filter( $labels['unchecked'] ?? [], static fn( string $html ): bool => str_contains( $html, $fragment ) ) ) {
 			return [];
 		}
 
