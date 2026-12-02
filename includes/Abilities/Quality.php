@@ -44,7 +44,7 @@ final class Quality implements Module {
 
 	private const LINK_ELEMENTS = [ 'icon', 'image', 'button', 'text-link' ];
 
-	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'aria-labelledby', 'title' ];
+	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'title' ];
 
 	// Group 1 is the host, so a message prints only domain characters from the stored text.
 	private const DOMAIN_PATTERN = '/^(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?::\d{1,5})?(?:[\/?#]\S*)?\z/i';
@@ -597,6 +597,7 @@ final class Quality implements Module {
 	private function lint_elements( array $elements, array $context ): array {
 		$ids     = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
 		$anchors = $this->anchor_ids( $elements );
+		$labels  = $this->label_ids( $elements );
 		$issues  = [];
 
 		foreach ( $elements as $element ) {
@@ -613,7 +614,7 @@ final class Quality implements Module {
 				$this->lint_class_references( $id, $settings, $context['classIds'] ),
 				$this->lint_breakpoint_keys( $id, $settings, $context ),
 				$this->lint_mobile_padding( $id, $name, $settings, $context['breakpoints'] ),
-				$this->lint_link_name( $id, $name, $settings ),
+				$this->lint_link_name( $id, $name, $settings, $labels ),
 				$this->lint_placeholder_link( $id, $name, $settings ),
 				$this->lint_dangling_fragment( $id, $name, $settings, $anchors ),
 				$this->lint_logo_text( $id, $name, $settings )
@@ -946,13 +947,32 @@ final class Quality implements Module {
 	 * @param string               $id       Element ID.
 	 * @param string               $name     Element type.
 	 * @param array<string, mixed> $settings Element settings.
+	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
 	 * @return array<int, array<string, mixed>>
 	 */
-	private function lint_link_name( string $id, string $name, array $settings ): array {
+	private function lint_link_name( string $id, string $name, array $settings, array $labels ): array {
 		$link = $this->link_of( $name, $settings );
 
-		if ( null === $link || $this->has_link_name( $settings, $link ) ) {
+		if ( null === $link || $this->has_link_name( $settings, $link, $labels ) ) {
 			return [];
+		}
+
+		$targets = $this->labelledby_targets( $settings, $labels );
+
+		if ( [] !== $targets ) {
+			$message = in_array( null, $targets, true )
+				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
+				: 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.';
+
+			return [
+				$this->issue(
+					$id,
+					'warning',
+					'link_without_accessible_name',
+					sprintf( $message, $id, $name ),
+					sprintf( 'Give the element that aria-labelledby points to visible text, or call bricks/update-element for %s, remove the aria-labelledby entry from _attributes and set link.ariaLabel to the link destination, for example "My account". Send the complete current _attributes and link.', $id )
+				),
+			];
 		}
 
 		if ( 'image' === $name ) {
@@ -966,7 +986,7 @@ final class Quality implements Module {
 			$fix        = $attachment > 0
 				? sprintf( 'Give attachment %2$d alt text in the media library, or call bricks/update-element for %1$s and set altText.', $id, $attachment )
 				: sprintf( 'Call bricks/update-element for %s and set altText.', $id );
-		} elseif ( 'icon' === $name || '' === trim( wp_strip_all_tags( is_string( $settings['text'] ?? null ) ? $settings['text'] : '' ) ) ) {
+		} elseif ( 'icon' === $name || '' === $this->visible_text( $settings['text'] ?? null ) ) {
 			$fix = sprintf( 'Call bricks/update-element for %s and set link.ariaLabel to the link destination, for example "My account". Send the complete current link with ariaLabel added.', $id );
 		} else {
 			return [];
@@ -1111,6 +1131,289 @@ final class Quality implements Module {
 	}
 
 	/**
+	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked.
+	 *
+	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
+	 *
+	 * @param array<int, array<string, mixed>> $elements Elements of the page.
+	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>}
+	 */
+	private function label_ids( array $elements ): array {
+		$by_id = [];
+
+		foreach ( $elements as $element ) {
+			if ( is_scalar( $element['id'] ?? null ) ) {
+				$by_id[ (string) $element['id'] ] = $element;
+			}
+		}
+
+		$named     = [];
+		$labels    = [];
+		$unchecked = [];
+
+		// The first element with an id is the one the browser resolves, and an element renders before the HTML in its text.
+		foreach ( $elements as $element ) {
+			$text    = $this->settings_of( $element )['text'] ?? null;
+			$labels += array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), $this->renders_name( $element, $by_id, $named ) );
+			$inline  = $this->inline_label_ids( $text );
+
+			if ( null === $inline ) {
+				$unchecked[] = $text;
+			} else {
+				$labels += $inline;
+			}
+		}
+
+		return [
+			'ids'       => $labels,
+			'unchecked' => $unchecked,
+		];
+	}
+
+	/**
+	 * Whether each element with an id in the HTML of a text setting renders a name; null when the HTML holds an id but could not be parsed.
+	 *
+	 * @param mixed $html Stored text setting.
+	 * @return array<string, bool>|null
+	 */
+	private function inline_label_ids( mixed $html ): ?array {
+		if ( ! is_string( $html ) || 1 !== preg_match( '/\sid\s*=/i', $html ) ) {
+			return [];
+		}
+
+		$body = $this->parse_html( $html );
+
+		if ( null === $body ) {
+			return null;
+		}
+
+		$labels = [];
+
+		foreach ( $body->getElementsByTagName( '*' ) as $node ) {
+			if ( $node->hasAttribute( 'id' ) ) {
+				$labels += [ trim( $node->getAttribute( 'id' ) ) => $this->node_named( $node ) ];
+			}
+		}
+
+		unset( $labels[''] );
+
+		return $labels;
+	}
+
+	/**
+	 * Body of a text setting parsed as HTML; null without the DOM extension or when the HTML cannot be parsed completely.
+	 *
+	 * @param string $html Stored text setting.
+	 * @return \DOMElement|null
+	 */
+	private function parse_html( string $html ): ?\DOMElement {
+		if ( ! class_exists( \DOMDocument::class ) ) {
+			return null;
+		}
+
+		// libxml 2.9 knows only the HTML 4 entities and keeps &NewLine; as text, so named entities become their characters first; markup characters stay encoded.
+		$html = (string) preg_replace_callback(
+			'/&[A-Za-z][A-Za-z0-9]{1,31};/',
+			static function ( array $entity ): string {
+				$decoded = html_entity_decode( $entity[0], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+				return false === strpbrk( $decoded, '<>&"\'' ) ? $decoded : $entity[0];
+			},
+			$html
+		);
+
+		// libxml stops reading at a NUL byte without an error, so replace NUL like browsers do.
+		$document = new \DOMDocument();
+		$wrapped  = '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>' . str_replace( "\0", "\u{FFFD}", $html ) . '</body></html>';
+		libxml_clear_errors();
+		$loaded = $document->loadHTML( $wrapped, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD );
+		$error  = libxml_get_last_error();
+
+		// A fatal error, such as nesting deeper than libxml allows, halts parsing and drops the rest.
+		if ( ! $loaded || ( false !== $error && LIBXML_ERR_FATAL === $error->level ) ) {
+			return null;
+		}
+
+		$body = $document->getElementsByTagName( 'body' )->item( 0 );
+
+		return $body instanceof \DOMElement ? $body : null;
+	}
+
+	/**
+	 * Whether a parsed node names an aria-labelledby: its aria-label, title or image alt, or text, aria-label, title or alt of a descendant that is not hidden.
+	 *
+	 * The referenced node itself counts even when hidden, as in the browser.
+	 *
+	 * @param \DOMElement $node Parsed element.
+	 * @return bool
+	 */
+	private function node_named( \DOMElement $node ): bool {
+		$tag = strtolower( $node->nodeName ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+
+		foreach ( 'img' === $tag ? [ 'aria-label', 'title', 'alt' ] : [ 'aria-label', 'title' ] as $attribute ) {
+			if ( '' !== $this->trim_space( $node->getAttribute( $attribute ) ) ) {
+				return true;
+			}
+		}
+
+		foreach ( $node->childNodes as $child ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+			if ( $child instanceof \DOMText ? '' !== $this->trim_space( $child->data ) : $child instanceof \DOMElement && ! $this->node_hidden( $child ) && $this->node_named( $child ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a parsed element is left out of a name: aria-hidden, hidden, display: none, visibility: hidden or content that never shows.
+	 *
+	 * @param \DOMElement $node Parsed element.
+	 * @return bool
+	 */
+	private function node_hidden( \DOMElement $node ): bool {
+		return in_array( strtolower( $node->nodeName ), [ 'script', 'style', 'template', 'noscript' ], true ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+			|| 'true' === strtolower( trim( $node->getAttribute( 'aria-hidden' ) ) )
+			|| $node->hasAttribute( 'hidden' )
+			|| 1 === preg_match( '/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i', $node->getAttribute( 'style' ) );
+	}
+
+	/**
+	 * Whether a text setting shows a name; null when it holds HTML that could not be checked.
+	 *
+	 * @param mixed $text Stored text setting.
+	 * @return bool|null
+	 */
+	private function text_named( mixed $text ): ?bool {
+		if ( ! is_string( $text ) || ! str_contains( $text, '<' ) ) {
+			return '' !== $this->visible_text( $text );
+		}
+
+		$body = $this->parse_html( $text );
+
+		return null === $body ? null : $this->node_named( $body );
+	}
+
+	/**
+	 * Whether an element is left out of a name it is part of: _display none, _visibility hidden, or aria-hidden="true" or hidden in _attributes.
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return bool
+	 */
+	private function element_hidden( array $settings ): bool {
+		if ( 'none' === strtolower( trim( (string) ( is_scalar( $settings['_display'] ?? null ) ? $settings['_display'] : '' ) ) ) || 'hidden' === strtolower( trim( (string) ( is_scalar( $settings['_visibility'] ?? null ) ? $settings['_visibility'] : '' ) ) ) ) {
+			return true;
+		}
+
+		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
+			$name = is_array( $attribute ) ? strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) : '';
+
+			if ( 'hidden' === $name || ( 'aria-hidden' === $name && 'true' === strtolower( trim( (string) ( $attribute['value'] ?? '' ) ) ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Ids in an aria-labelledby attribute that an element on the page renders, with whether that element renders a name.
+	 *
+	 * An id that occurs anywhere in text HTML that could not be parsed is unknown (null).
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
+	 * @return array<string, bool|null>
+	 */
+	private function labelledby_targets( array $settings, array $labels ): array {
+		$known     = $labels['ids'] ?? [];
+		$unchecked = $labels['unchecked'] ?? [];
+		$targets   = [];
+
+		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
+			if ( ! is_array( $attribute ) || 'aria-labelledby' !== strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
+				continue;
+			}
+
+			foreach ( preg_split( '/\s+/', trim( (string) ( $attribute['value'] ?? '' ) ), -1, PREG_SPLIT_NO_EMPTY ) as $ref ) {
+				if ( array_key_exists( $ref, $known ) ) {
+					$targets += [ $ref => $known[ $ref ] ];
+				} elseif ( [] !== array_filter( $unchecked, static fn( string $html ): bool => str_contains( $html, $ref ) ) ) {
+					$targets += [ $ref => null ];
+				}
+			}
+		}
+
+		return $targets;
+	}
+
+	/**
+	 * Whether an element or one of its descendants that is not hidden renders text an aria-labelledby can use; null when text HTML could not be checked.
+	 *
+	 * @param array<string, mixed>                $element Element row.
+	 * @param array<string, array<string, mixed>> $by_id   Elements by ID.
+	 * @param array<string, bool|null>            $named   Results by element ID, false while a check is running.
+	 * @return bool|null
+	 */
+	private function renders_name( array $element, array $by_id, array &$named ): ?bool {
+		$key = is_scalar( $element['id'] ?? null ) ? (string) $element['id'] : null;
+
+		if ( null !== $key && array_key_exists( $key, $named ) ) {
+			return $named[ $key ];
+		}
+
+		if ( null !== $key ) {
+			$named[ $key ] = false;
+		}
+
+		$settings = $this->settings_of( $element );
+		$result   = ( 'image' === ( $element['name'] ?? null ) && '' !== $this->image_alt( $settings ) ) || $this->has_link_name( $settings, [], [] ) ? true : $this->text_named( $settings['text'] ?? null );
+
+		foreach ( (array) ( $element['children'] ?? [] ) as $child ) {
+			if ( true === $result ) {
+				break;
+			}
+
+			if ( ! is_scalar( $child ) || ! isset( $by_id[ (string) $child ] ) || $this->element_hidden( $this->settings_of( $by_id[ (string) $child ] ) ) ) {
+				continue;
+			}
+
+			// A named child names the element; otherwise one unchecked child leaves it unknown.
+			$child_named = $this->renders_name( $by_id[ (string) $child ], $by_id, $named );
+			$result      = true === $child_named ? true : ( null === $child_named ? null : $result );
+		}
+
+		if ( null !== $key ) {
+			$named[ $key ] = $result;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Text a text setting shows: tags removed, entities decoded and whitespace, including &nbsp; and &#32;, trimmed.
+	 *
+	 * @param mixed $text Stored text setting.
+	 * @return string
+	 */
+	private function visible_text( mixed $text ): string {
+		return $this->trim_space( is_string( $text ) ? html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) : '' );
+	}
+
+	/**
+	 * Text with leading and trailing whitespace, including no-break spaces, removed.
+	 *
+	 * @param string $text Text.
+	 * @return string
+	 */
+	private function trim_space( string $text ): string {
+		$trimmed = preg_replace( '/^[\s\p{Z}]+|[\s\p{Z}]+$/u', '', $text );
+
+		// Text that is not valid UTF-8 still shows its bytes, so it keeps a plain trim.
+		return null === $trimmed ? trim( $text ) : $trimmed;
+	}
+
+	/**
 	 * Link settings of an element that renders a link; null when it renders none.
 	 *
 	 * An image stores the link target in link (lightbox, media, attachment or url) and the URL in url.
@@ -1134,11 +1437,21 @@ final class Quality implements Module {
 	/**
 	 * Whether an aria-label or title names the element or its link.
 	 *
+	 * An aria-labelledby that points to an element on the page decides the name instead, so it names the link only when one of those elements renders a name.
+	 * Ids the page does not render are ignored, as the browser does.
+	 *
 	 * @param array<string, mixed> $settings Element settings.
 	 * @param array<string, mixed> $link     Link settings.
+	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
 	 * @return bool
 	 */
-	private function has_link_name( array $settings, array $link ): bool {
+	private function has_link_name( array $settings, array $link, array $labels ): bool {
+		$targets = $this->labelledby_targets( $settings, $labels );
+
+		if ( [] !== $targets ) {
+			return in_array( true, $targets, true );
+		}
+
 		foreach ( [ $settings, $link ] as $source ) {
 			foreach ( [ 'ariaLabel', 'title' ] as $key ) {
 				if ( is_string( $source[ $key ] ?? null ) && '' !== trim( $source[ $key ] ) ) {

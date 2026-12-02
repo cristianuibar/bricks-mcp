@@ -371,16 +371,101 @@ final class QualityTest extends TestCase {
 				$this->element( 'img005', 'image', [ 'image' => [ 'useDynamicData' => '{featured_image}' ], 'link' => 'media' ] ),
 				$this->element( 'btn001', 'button', [ 'text' => '<i></i> ', 'link' => $account ] ),
 				$this->element( 'btn002', 'button', [ 'text' => 'Contact', 'link' => $account ] ),
+				$this->element( 'btn003', 'button', [ 'text' => '<span>&nbsp;</span>', 'link' => $account ] ),
 			]
 		);
 
 		$report = $this->diagnose();
 
 		$this->assertSame( 'warnings', $report['status'] );
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'img001', 'btn001' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'img001', 'btn001', 'btn003' ] ], $this->ids_by_type( $report ) );
 		$this->assertSame( [ 'warning' ], array_unique( array_column( $report['issues'], 'severity' ) ) );
 		$this->assertStringContainsString( 'bricks/update-element for icon01 and set link.ariaLabel', $report['issues'][0]['fix'] );
 		$this->assertStringContainsString( 'attachment 50 alt text', $report['issues'][1]['fix'] );
+	}
+
+	/**
+	 * An icon whose aria-labelledby points to an empty or missing element was reported clean (#664), also after following the ariaLabel fix.
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_names_a_link_only_when_it_points_to_an_element_with_text(): void {
+		$labelled = fn( string $id, string $ref, array $link = [] ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => $link + [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$caption  = $this->element( 'cap003', 'div', [ '_cssId' => 'cart-caption' ] );
+		$starred  = $this->element( 'cap009', 'div', [ '_cssId' => 'rating-caption' ] );
+
+		$caption['children'] = [ 'txt003' ];
+		$starred['children'] = [ 'txt009' ];
+		$display             = $this->element( 'cap011', 'div', [ '_cssId' => 'display-caption' ] );
+		$display['children'] = [ 'txt011' ];
+		$this->fake_elements(
+			[
+				$this->element( 'cap001', 'text-basic', [ '_cssId' => 'account-caption', 'text' => ' <span></span> ' ] ),
+				$this->element( 'cap002', 'heading', [ 'text' => 'Contul meu' ] ),
+				$caption,
+				$this->element( 'txt003', 'text-basic', [ 'text' => 'Coș' ] ),
+				$this->element( 'cap004', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => 'search-caption' ], [ 'name' => 'aria-label', 'value' => 'Caută' ] ] ] ),
+				$this->element( 'cap005', 'text-basic', [ '_cssId' => 'spaces-caption', 'text' => '<span>&#32;</span>&nbsp;&#x20;&#xA0;' ] ),
+				$this->element( 'cap006', 'text-basic', [ '_cssId' => 'amp-caption', 'text' => '&amp;' ] ),
+				$this->element( 'cap007', 'text', [ 'text' => '<p>Contul meu <span id="inline-caption"> &nbsp;</span><span id="inline-named"><img alt="Coș" src="cart.svg"></span><span id="inline-star"><i aria-hidden="true">★</i><b style="display: none">5</b></span></p>' ] ),
+				$this->element( 'cap008', 'text-basic', [ '_cssId' => 'star-caption', 'text' => '<span aria-hidden="true">★</span>' ] ),
+				$starred,
+				$this->element( 'txt009', 'text-basic', [ 'text' => '★★★', '_attributes' => [ [ 'name' => 'aria-hidden', 'value' => 'true' ] ] ] ),
+				$this->element( 'cap010', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span id="deep-caption">Contul meu</span>' ] ),
+				$display,
+				$this->element( 'txt011', 'text-basic', [ 'text' => '★', '_display' => 'none' ] ),
+				$this->element( 'cap012', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span data-note=" id=\'q" id="note-caption"\'></span>' ] ),
+				$this->element( 'cap013', 'text', [ '_cssId' => 'newline-caption', 'text' => '<span>&NewLine;&Tab;</span>' ] ),
+				$labelled( 'icon01', 'account-caption' ),
+				$labelled( 'icon02', 'missing-caption' ),
+				$labelled( 'icon03', 'brxe-cap002' ),
+				$labelled( 'icon04', 'cart-caption' ),
+				$labelled( 'icon05', 'missing-caption  search-caption' ),
+				$labelled( 'icon06', 'brxe-cap003' ),
+				$labelled( 'icon07', 'account-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon08', 'missing-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon09', 'spaces-caption' ),
+				$labelled( 'icon10', 'amp-caption' ),
+				$labelled( 'icon11', 'inline-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon12', 'inline-named' ),
+				$labelled( 'icon13', 'star-caption' ),
+				$labelled( 'icon14', 'inline-star' ),
+				$labelled( 'icon15', 'rating-caption' ),
+				$labelled( 'icon16', 'deep-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon17', 'display-caption' ),
+				$labelled( 'icon18', 'note-caption', [ 'ariaLabel' => 'My account' ] ),
+				$labelled( 'icon19', 'newline-caption' ),
+				$this->element(
+					'btn001',
+					'button',
+					[
+						'text'        => 'Contul meu',
+						'link'        => [ 'url' => '/contul-meu/' ],
+						'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'account-caption' ] ],
+					]
+				),
+			]
+		);
+
+		$report = $this->diagnose();
+		$fixes  = array_column( $report['issues'], 'fix', 'elementId' );
+		$texts  = array_column( $report['issues'], 'message', 'elementId' );
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'icon13', 'icon14', 'icon15', 'icon16', 'icon17', 'icon18', 'icon19', 'btn001' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'bricks/update-element for icon07, remove the aria-labelledby entry from _attributes', $fixes['icon07'] );
+		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
+		$this->assertStringContainsString( 'points to text HTML that could not be checked', $texts['icon16'] );
+		$this->assertStringContainsString( 'points only to elements without text', $texts['icon13'] );
 	}
 
 	/**
