@@ -42,6 +42,13 @@ final class Quality implements Module {
 
 	private const INVALID_ID = '(invalid id)';
 
+	// An opening shortcode tag; an escaped [[tag]] is literal text and is skipped. Group 1 is the tag.
+	private const SHORTCODE_PATTERN = '/(?<!\[)\[([A-Za-z][A-Za-z0-9_-]{0,63})(?=[\s\]\/])/';
+
+	private const MAX_LISTED_SHORTCODES = 10;
+
+	private const PRINTABLE_TEMPLATE_PATTERN = '/^[A-Za-z0-9_.\/-]{1,200}\z/';
+
 	private const LINK_ELEMENTS = [ 'icon', 'image', 'button', 'text-link' ];
 
 	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'title' ];
@@ -77,7 +84,7 @@ final class Quality implements Module {
 	private function diagnose_page_definition(): array {
 		return [
 			'label'               => __( 'Diagnose Bricks page', 'bricks-mcp' ),
-			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), query loops without query.objectType (Bricks rejects every write to the page with invalid_query_shape until it is set), children that point to missing elements, header or footer content stored in the page content meta, linked icons, images and buttons without an accessible name, buttons and text links to "#" or an empty URL, links to a same-page #fragment that no element on the page has as its id, and a logo text that is another domain. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Other structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
+			'description'         => __( 'Lint the stored element data of one page, header or footer template and list problems with the element id, severity, message and the Bricks ability that fixes it. Run it before editing an existing page and again after a large write. Catches %root% in custom CSS, wrong setting keys (_maxWidth, _textAlign, _animation), hex colors that duplicate a palette color or variable, missing script tags, references to global classes that do not exist, unknown breakpoint keys, missing mobile padding, stored Bricks SEO or Open Graph settings that indicate possible output next to the active SEO plugin (including stale Bricks robots values; check the published page head before reporting a directive as live), WP_Query code without wp_reset_postdata(), query loops without query.objectType (Bricks rejects every write to the page with invalid_query_shape until it is set), children that point to missing elements, header or footer content stored in the page content meta, a page template the active theme does not have (WordPress then rejects every save with invalid_page_template), unregistered legacy shortcodes in the post_content of a Bricks page without a manual excerpt (they show as raw text in search results, excerpts and the REST API), linked icons, images and buttons without an accessible name, buttons and text links to "#" or an empty URL, links to a same-page #fragment that no element on the page has as its id, and a logo text that is another domain. A check whose reference data could not be read completely (global classes, breakpoints) is skipped and reported as an info note instead of guessing. Read-only: apply fixes with bricks/update-element, bricks/update-element-interactions, bricks/create-global-class or bricks/set-page-settings. Other structure errors that Bricks rejects on write (unknown element types, invalid parents, duplicate ids) are not repeated here.', 'bricks-mcp' ),
 			'category'            => 'bricks-mcp-qa',
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -226,6 +233,8 @@ final class Quality implements Module {
 		$context  = $this->load_context( $elements );
 		$issues   = array_merge(
 			$this->lint_area_meta( $post_id, $area ),
+			$this->lint_page_template( $post_id ),
+			$this->lint_fallback_content( $post_id, $area ),
 			$this->lint_page_settings( $post_id ),
 			$this->lint_seo_output( $post_id, $area ),
 			$this->lint_elements( $elements, $context ),
@@ -534,6 +543,73 @@ final class Quality implements Module {
 				/* translators: %s: header or footer */
 				sprintf( __( 'This %s template also has content stored in the page content meta; Bricks ignores it.', 'bricks-mcp' ), $area ),
 				sprintf( 'Re-save the %s elements with bricks/set-page-elements so they live in the %s area, and ask an administrator to delete the stale _bricks_page_content_2 meta.', $area, $area )
+			),
+		];
+	}
+
+	/**
+	 * A stored page template the theme does not have; wp_update_post() then rejects every save with invalid_page_template.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function lint_page_template( int $post_id ): array {
+		$template = get_post_meta( $post_id, '_wp_page_template', true );
+
+		if ( ! is_string( $template ) || '' === $template || 'default' === $template ) {
+			return [];
+		}
+
+		if ( isset( wp_get_theme()->get_page_templates( get_post( $post_id ) )[ $template ] ) ) {
+			return [];
+		}
+
+		return [
+			$this->issue(
+				null,
+				'error',
+				'invalid_page_template',
+				/* translators: %s: page template file */
+				sprintf( __( 'The page template %s is not in the active theme; WordPress rejects every save of this post with invalid_page_template.', 'bricks-mcp' ), 1 === preg_match( self::PRINTABLE_TEMPLATE_PATTERN, $template ) ? $template : '(invalid template)' ),
+				sprintf( 'Ask an administrator to set the _wp_page_template meta to default before the next save (for example wp post meta update %d _wp_page_template default); until then bricks-mcp/set-post-status reports invalid_page_template after saving.', $post_id )
+			),
+		];
+	}
+
+	/**
+	 * Unregistered shortcodes in the post_content of a Bricks page without a manual excerpt. Bricks renders the
+	 * page from its own data, but search results, excerpts and the REST API still show the fallback content,
+	 * and strip_shortcodes() cannot remove shortcodes that no plugin registers.
+	 *
+	 * @param int    $post_id Post ID.
+	 * @param string $area    Area of the post.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function lint_fallback_content( int $post_id, string $area ): array {
+		$post     = get_post( $post_id );
+		$mode_key = defined( 'BRICKS_DB_EDITOR_MODE' ) ? BRICKS_DB_EDITOR_MODE : '_bricks_editor_mode';
+
+		if ( 'content' !== $area || ! $post || 'bricks' !== get_post_meta( $post_id, $mode_key, true ) || '' !== trim( (string) $post->post_excerpt ) ) {
+			return [];
+		}
+
+		preg_match_all( self::SHORTCODE_PATTERN, (string) $post->post_content, $matches );
+		$tags = array_values( array_filter( array_unique( $matches[1] ), static fn( string $tag ): bool => ! shortcode_exists( $tag ) ) );
+
+		if ( [] === $tags ) {
+			return [];
+		}
+
+		$listed = implode( ', ', array_map( static fn( string $tag ): string => '[' . $tag . ']', array_slice( $tags, 0, self::MAX_LISTED_SHORTCODES ) ) );
+
+		return [
+			$this->issue(
+				null,
+				'warning',
+				'legacy_fallback_shortcodes',
+				/* translators: %s: list of shortcode tags */
+				sprintf( __( 'Bricks renders this page, but its post_content still holds shortcodes that no plugin registers (%s) and the post has no manual excerpt. Search results, post excerpts and the REST API show them as raw text, including any outdated content they wrap.', 'bricks-mcp' ), $listed . ( count( $tags ) > self::MAX_LISTED_SHORTCODES ? ', ...' : '' ) ),
+				'Ask the user to set a manual excerpt in the WordPress editor (for example the meta description from bricks-mcp/get-seo), or to clear the legacy post_content after a backup. No ability here changes either.'
 			),
 		];
 	}

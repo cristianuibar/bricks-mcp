@@ -948,6 +948,84 @@ final class QualityTest extends TestCase {
 		$this->assertSame( [ 'phantom_content' => [ null ] ], $this->ids_by_type( $report ) );
 	}
 
+	/**
+	 * Store a Bricks page whose post_content still holds legacy builder shortcodes.
+	 *
+	 * @param array<string, mixed> $fields Post fields that replace the defaults.
+	 * @param array<string, mixed> $meta   Post meta that replaces the defaults.
+	 * @return void
+	 */
+	private function add_legacy_page( array $fields = [], array $meta = [] ): void {
+		add_shortcode( 'gallery', static fn() => '' );
+		bricks_mcp_test_add_post(
+			$fields + [
+				'ID'           => 7,
+				'post_type'    => 'page',
+				'post_title'   => 'Home',
+				'post_content' => '[vc_row thb_full_width="true"][vc_column][rev_slider alias="home"][gallery ids="1"][[vc_raw_html]] Price [/vc_column][/vc_row][contact-form-7 id="3"/]',
+				'post_excerpt' => '',
+			],
+			$meta + [ '_bricks_editor_mode' => 'bricks' ]
+		);
+		$this->fake_elements( [] );
+	}
+
+	public function test_bricks_page_with_unregistered_shortcodes_in_the_fallback_content_and_no_excerpt_is_warned(): void {
+		$this->add_legacy_page();
+
+		$report = $this->diagnose();
+
+		$this->assertSame( 'warnings', $report['status'] );
+		$this->assertSame( [ 'legacy_fallback_shortcodes' => [ null ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( 'warning', $report['issues'][0]['severity'] );
+		$this->assertStringContainsString( '[vc_row], [vc_column], [rev_slider], [contact-form-7]', $report['issues'][0]['message'] );
+		$this->assertStringNotContainsString( 'gallery', $report['issues'][0]['message'] );
+		$this->assertStringNotContainsString( 'vc_raw_html', $report['issues'][0]['message'] );
+		$this->assertStringContainsString( 'excerpt', $report['issues'][0]['fix'] );
+	}
+
+	/**
+	 * Legacy pages whose fallback content cannot leak.
+	 *
+	 * @return array<string, array{0: array<string, mixed>, 1: array<string, mixed>}>
+	 */
+	public static function harmless_fallback_content(): array {
+		return [
+			'manual excerpt'            => [ [ 'post_excerpt' => 'Our studio.' ], [] ],
+			'WordPress editor mode'     => [ [], [ '_bricks_editor_mode' => 'wordpress' ] ],
+			'only registered shortcode' => [ [ 'post_content' => '<p>[gallery ids="1"] [[vc_row]]</p>' ], [] ],
+		];
+	}
+
+	/**
+	 * @dataProvider harmless_fallback_content
+	 *
+	 * @param array<string, mixed> $fields Post fields.
+	 * @param array<string, mixed> $meta   Post meta.
+	 */
+	public function test_fallback_content_that_cannot_leak_raw_shortcodes_is_not_reported( array $fields, array $meta ): void {
+		$this->add_legacy_page( $fields, $meta );
+
+		$this->assertSame( 'clean', $this->diagnose()['status'] );
+	}
+
+	public function test_page_template_missing_from_the_theme_is_an_error(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'templates/landing.php' => 'Landing' ];
+		$this->add_legacy_page( [ 'post_content' => '' ], [ '_wp_page_template' => 'page-default.php' ] );
+
+		$report = $this->diagnose();
+
+		$this->assertSame( 'errors', $report['status'] );
+		$this->assertSame( [ 'invalid_page_template' => [ null ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'page-default.php', $report['issues'][0]['message'] );
+		$this->assertStringContainsString( 'default', $report['issues'][0]['fix'] );
+
+		foreach ( [ 'templates/landing.php', 'default', '' ] as $template ) {
+			$this->add_legacy_page( [ 'post_content' => '' ], [ '_wp_page_template' => $template ] );
+			$this->assertSame( 'clean', $this->diagnose()['status'], $template );
+		}
+	}
+
 	public function test_expected_area_that_does_not_match_returns_an_error(): void {
 		$this->fake_elements( [] );
 

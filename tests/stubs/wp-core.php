@@ -32,6 +32,8 @@ function bricks_mcp_test_reset(): void {
 	$GLOBALS['_bricks_mcp_test_ability_categories'] = [];
 	$GLOBALS['_bricks_mcp_test_ability_calls']      = [];
 	$GLOBALS['_bricks_mcp_test_actions']            = [];
+	$GLOBALS['_bricks_mcp_test_page_templates']     = [];
+	$GLOBALS['shortcode_tags']                      = [];
 	// An array turns on the request's post cache in get_post(), as WordPress keeps it; null leaves it off.
 	$GLOBALS['_bricks_mcp_test_post_cache'] = null;
 	// An array turns on the request's post meta cache in get_post_meta(), as WordPress keeps it; null leaves it off.
@@ -56,6 +58,10 @@ if ( ! class_exists( 'WP_Post' ) ) {
 		public string $post_title = '';
 		/** @var string */
 		public string $post_name = '';
+		/** @var string */
+		public string $post_content = '';
+		/** @var string */
+		public string $post_excerpt = '';
 
 		/**
 		 * @param array<string, mixed> $fields Post fields.
