@@ -1149,6 +1149,69 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A page template the theme does not provide is reset to default, so the status change saves and reports success.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_resets_a_page_template_the_theme_lacks(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 32,
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			],
+			[ '_wp_page_template' => 'landing.php' ]
+		);
+
+		$stale = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+		$valid = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => 32,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $stale );
+		$this->assertSame( 'publish', $stale['status'] );
+		$this->assertSame( 'publish', get_post( self::POST_ID )->post_status );
+		$this->assertSame( 'page-default.php', $stale['pageTemplateReset'] );
+		$this->assertSame( 'default', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+		$this->assertSame( 'publish', $valid['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $valid );
+		$this->assertSame( 'landing.php', get_post_meta( 32, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * When WordPress fails after saving the row, the error reports the status it stored.
+	 *
+	 * @return void
+	 */
+	public function test_failure_after_save_reports_the_stored_status(): void {
+		$GLOBALS['_bricks_mcp_test_wp_update_post_error_after_save'] = true;
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'bricks_mcp_status_failed', $result->get_error_code() );
+		$this->assertSame( 'WordPress saved the status as "publish" but then failed: Late failure.', $result->get_error_message() );
+		$this->assertSame( 'publish', $result->get_error_data()['postStatus'] );
+	}
+
+	/**
 	 * A post locked by another user is not changed.
 	 *
 	 * @return void
