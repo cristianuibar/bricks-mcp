@@ -1222,6 +1222,7 @@ final class Quality implements Module {
 	/**
 	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked.
 	 *
+	 * Only ids an aria-labelledby on the page references are checked, so an image no label points to reads no attachment meta; other ids hold null.
 	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
 	 *
 	 * @param array<int, array<string, mixed>> $elements Elements of the page.
@@ -1236,6 +1237,12 @@ final class Quality implements Module {
 			}
 		}
 
+		$referenced = [];
+
+		foreach ( $elements as $element ) {
+			$referenced += array_flip( $this->labelledby_refs( $this->settings_of( $element ) ) );
+		}
+
 		$named     = [];
 		$labels    = [];
 		$unchecked = [];
@@ -1243,7 +1250,9 @@ final class Quality implements Module {
 		// The first element with an id is the one the browser resolves, and an element renders before the HTML in its text.
 		foreach ( $elements as $element ) {
 			$text    = $this->settings_of( $element )['text'] ?? null;
-			$labels += array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), $this->renders_name( $element, $by_id, $named ) );
+			$anchors = array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), null );
+			$checked = [] !== array_intersect_key( $anchors, $referenced );
+			$labels += $checked ? array_fill_keys( array_keys( $anchors ), $this->renders_name( $element, $by_id, $named ) ) : $anchors;
 			$inline  = $this->inline_label_ids( $text );
 
 			if ( null === $inline ) {
@@ -1419,21 +1428,33 @@ final class Quality implements Module {
 		$unchecked = $labels['unchecked'] ?? [];
 		$targets   = [];
 
-		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
-			if ( ! is_array( $attribute ) || 'aria-labelledby' !== strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
-				continue;
-			}
-
-			foreach ( preg_split( '/\s+/', trim( (string) ( $attribute['value'] ?? '' ) ), -1, PREG_SPLIT_NO_EMPTY ) as $ref ) {
-				if ( array_key_exists( $ref, $known ) ) {
-					$targets += [ $ref => $known[ $ref ] ];
-				} elseif ( [] !== array_filter( $unchecked, static fn( string $html ): bool => str_contains( $html, $ref ) ) ) {
-					$targets += [ $ref => null ];
-				}
+		foreach ( $this->labelledby_refs( $settings ) as $ref ) {
+			if ( array_key_exists( $ref, $known ) ) {
+				$targets += [ $ref => $known[ $ref ] ];
+			} elseif ( [] !== array_filter( $unchecked, static fn( string $html ): bool => str_contains( $html, $ref ) ) ) {
+				$targets += [ $ref => null ];
 			}
 		}
 
 		return $targets;
+	}
+
+	/**
+	 * Ids listed in the aria-labelledby attributes of an element.
+	 *
+	 * @param array<string, mixed> $settings Element settings.
+	 * @return array<int, string>
+	 */
+	private function labelledby_refs( array $settings ): array {
+		$refs = [];
+
+		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
+			if ( is_array( $attribute ) && 'aria-labelledby' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
+				$refs = array_merge( $refs, preg_split( '/\s+/', trim( (string) ( $attribute['value'] ?? '' ) ), -1, PREG_SPLIT_NO_EMPTY ) );
+			}
+		}
+
+		return $refs;
 	}
 
 	/**
