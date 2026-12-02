@@ -547,6 +547,43 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * The guide told clients to set link.ariaLabel, which leaves the warning while aria-labelledby points to an empty caption (#696).
+	 *
+	 * @return void
+	 */
+	public function test_guide_fix_for_a_nameless_link_removes_an_aria_labelledby_that_decides_the_name(): void {
+		$icon = fn( string $id, array $attributes ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type'      => 'external',
+					'url'       => '/contul-meu/',
+					'ariaLabel' => 'My account',
+				],
+				'_attributes' => $attributes,
+			]
+		);
+		$this->fake_elements(
+			[
+				$this->element( 'cap001', 'text-basic', [ '_cssId' => 'account-caption', 'text' => '' ] ),
+				$icon( 'icon01', [ [ 'name' => 'aria-labelledby', 'value' => 'account-caption' ] ] ),
+				$icon( 'icon02', [] ),
+			]
+		);
+
+		foreach ( ( new Guide() )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+		$guide = wp_get_ability( 'bricks-mcp/get-guide' )->execute();
+
+		// link.ariaLabel alone keeps the warning; with the aria-labelledby entry removed it clears.
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $this->diagnose() ) );
+		$this->assertSame( 1, preg_match( '/^- `link_without_accessible_name`.*$/m', $guide, $entry ) );
+		$this->assertMatchesRegularExpression( '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/', $entry[0] );
+	}
+
+	/**
 	 * Buttons whose link.url is "#" were reported clean (#656).
 	 *
 	 * @return void
