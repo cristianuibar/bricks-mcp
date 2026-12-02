@@ -1045,13 +1045,16 @@ final class Quality implements Module {
 				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
 				: 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.';
 
+			// An image keeps its link settings in url, see link_of().
+			$setting = 'image' === $name ? 'url' : 'link';
+
 			return [
 				$this->issue(
 					$id,
 					'warning',
 					'link_without_accessible_name',
 					sprintf( $message, $id, $name ),
-					sprintf( 'Give the element that aria-labelledby points to visible text, or call bricks/update-element for %s, remove the aria-labelledby entry from _attributes and set link.ariaLabel to the link destination, for example "My account". Send the complete current _attributes and link.', $id )
+					sprintf( 'Give the element that aria-labelledby points to visible text, or call bricks/update-element for %1$s, remove the aria-labelledby entry from _attributes and set %2$s.ariaLabel to the link destination, for example "My account". Send the complete current _attributes and %2$s.', $id, $setting )
 				),
 			];
 		}
