@@ -30,3 +30,8 @@ CI runs PHPCS on changed lines only, the unit tests on PHP 8.2 and the integrati
 - Test behaviour that matters: permissions, data changes, error paths and each fixed bug. Skip tests for trivial code.
 - Keep the change to what the task asks. Do not reformat unrelated code.
 - Bricks Builder is a paid theme and is not in the repository. Do not commit it, its source or credentials (`.mcp.json`, `.env`).
+
+## Testing
+
+- Never write unit tests after you write code.
+- Highly prefer E2E tests as the sole testing mechanism. Use them to verify complex features work. At the end of E2E tests, produce a verifiable and repeatable artifact.
