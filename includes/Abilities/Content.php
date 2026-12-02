@@ -1434,6 +1434,16 @@ final class Content implements Module {
 		$template = (string) get_page_template_slug( $post );
 		$reset    = '' !== $template && ! isset( wp_get_theme()->get_page_templates( $post )[ $template ] );
 
+		// WordPress writes a revision's template meta to its parent, so a reset there would change the parent's template.
+		if ( $reset && false !== wp_is_post_revision( $post ) ) {
+			return new \WP_Error(
+				'bricks_mcp_invalid_page_template',
+				/* translators: %s: page template file */
+				sprintf( __( 'This revision names page template "%s", which the active theme does not provide. Nothing was changed. Change the status of the parent post instead.', 'bricks-mcp' ), $template ),
+				[ 'status' => 409 ]
+			);
+		}
+
 		if ( $reset ) {
 			$update['page_template'] = 'default';
 		}

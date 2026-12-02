@@ -1191,6 +1191,38 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A revision with a stale page template is refused untouched, since WordPress writes its template meta to the parent.
+	 *
+	 * @return void
+	 */
+	public function test_revision_with_a_stale_page_template_leaves_the_parent_template(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 33,
+				'post_type'   => 'revision',
+				'post_status' => 'inherit',
+				'post_parent' => self::POST_ID,
+			],
+			[ '_wp_page_template' => 'page-default.php' ]
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => 33,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'bricks_mcp_invalid_page_template', $result->get_error_code() );
+		$this->assertSame( 409, $result->get_error_data()['status'] );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+		$this->assertSame( 'inherit', get_post( 33 )->post_status );
+	}
+
+	/**
 	 * When WordPress fails after saving the row, the error reports the status it stored.
 	 *
 	 * @return void
