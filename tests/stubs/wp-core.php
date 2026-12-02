@@ -39,6 +39,8 @@ function bricks_mcp_test_reset(): void {
 	$GLOBALS['_bricks_mcp_test_post_cache'] = null;
 	// An array turns on the request's post meta cache in get_post_meta(), as WordPress keeps it; null leaves it off.
 	$GLOBALS['_bricks_mcp_test_post_meta_cache'] = null;
+	// Database reads that loaded posts' meta into that cache.
+	$GLOBALS['_bricks_mcp_test_post_meta_queries'] = 0;
 }
 
 bricks_mcp_test_reset();
@@ -124,7 +126,10 @@ if ( ! function_exists( 'get_post_meta' ) ) {
 	function get_post_meta( int $post_id, string $key = '', bool $single = false ): mixed {
 		$meta = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
 		if ( is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ) {
-			// Like WordPress, the first read caches all of the post's meta, kept until a meta write or clean_post_cache().
+			// Like WordPress, the first read caches all of the post's meta in one query, kept until a meta write or clean_post_cache().
+			if ( ! array_key_exists( $post_id, $GLOBALS['_bricks_mcp_test_post_meta_cache'] ) ) {
+				++$GLOBALS['_bricks_mcp_test_post_meta_queries'];
+			}
 			$meta = $GLOBALS['_bricks_mcp_test_post_meta_cache'][ $post_id ] ??= $meta;
 		}
 		if ( '' === $key ) {

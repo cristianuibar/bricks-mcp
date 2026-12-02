@@ -673,8 +673,11 @@ final class Quality implements Module {
 	private function lint_elements( array $elements, array $context ): array {
 		$ids     = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
 		$anchors = $this->anchor_ids( $elements );
-		$labels  = $this->label_ids( $elements );
 		$issues  = [];
+
+		$this->prime_image_alts( $elements );
+
+		$labels = $this->label_ids( $elements );
 
 		foreach ( $elements as $element ) {
 			$id       = $this->printable_id( $element['id'] ?? null );
@@ -1543,6 +1546,30 @@ final class Quality implements Module {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Load the meta of every attachment a linked image reads its alt text from in one query, so image_alt() reads the cache.
+	 *
+	 * @param array<int, array<string, mixed>> $elements Elements of the page.
+	 * @return void
+	 */
+	private function prime_image_alts( array $elements ): void {
+		$attachments = [];
+
+		foreach ( $elements as $element ) {
+			$settings = $this->settings_of( $element );
+			$image    = is_array( $settings['image'] ?? null ) ? $settings['image'] : [];
+			$has_alt  = is_string( $settings['altText'] ?? null ) && '' !== trim( $settings['altText'] );
+
+			if ( 'image' === ( $element['name'] ?? null ) && null !== $this->link_of( 'image', $settings ) && ! $has_alt && empty( $image['useDynamicData'] ) && (int) ( $image['id'] ?? 0 ) > 0 ) {
+				$attachments[] = (int) $image['id'];
+			}
+		}
+
+		if ( [] !== $attachments ) {
+			update_postmeta_cache( array_values( array_unique( $attachments ) ) );
+		}
 	}
 
 	/**
