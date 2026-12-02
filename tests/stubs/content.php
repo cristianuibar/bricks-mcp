@@ -8,6 +8,7 @@
 
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedFunctionFound
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedClassFound
 
 if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
 	define( 'MINUTE_IN_SECONDS', 60 );
@@ -83,5 +84,42 @@ if ( ! function_exists( 'set_post_thumbnail' ) ) {
 if ( ! function_exists( 'delete_post_thumbnail' ) ) {
 	function delete_post_thumbnail( int $post_id ): bool {
 		return delete_post_meta( $post_id, '_thumbnail_id' );
+	}
+}
+
+if ( ! function_exists( 'add_shortcode' ) ) {
+	function add_shortcode( string $tag, callable $callback ): void {
+		$GLOBALS['shortcode_tags'][ $tag ] = $callback;
+	}
+}
+
+if ( ! function_exists( 'shortcode_exists' ) ) {
+	function shortcode_exists( string $tag ): bool {
+		return array_key_exists( $tag, $GLOBALS['shortcode_tags'] ?? [] );
+	}
+}
+
+if ( ! class_exists( 'WP_Theme' ) ) {
+	/**
+	 * Active theme stub; page templates per post type come from $GLOBALS['_bricks_mcp_test_page_templates'].
+	 */
+	class WP_Theme {
+		/**
+		 * Page templates of the theme and its parent for a post type, file => name.
+		 *
+		 * @param WP_Post|null $post      Post; its type wins over $post_type.
+		 * @param string       $post_type Post type.
+		 * @return array<string, string>
+		 */
+		public function get_page_templates( $post = null, $post_type = 'page' ): array {
+			$type = $post ? get_post_type( $post ) : $post_type;
+			return $GLOBALS['_bricks_mcp_test_page_templates'][ $type ] ?? [];
+		}
+	}
+}
+
+if ( ! function_exists( 'wp_get_theme' ) ) {
+	function wp_get_theme( string $stylesheet = '', string $theme_root = '' ): WP_Theme {
+		return new WP_Theme();
 	}
 }

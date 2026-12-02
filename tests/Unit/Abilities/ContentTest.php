@@ -1154,7 +1154,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	public function test_status_change_resets_a_page_template_the_theme_lacks(): void {
-		$GLOBALS['_bricks_mcp_test_page_templates'] = [ 'landing.php' => 'Landing' ];
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
 		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
 		bricks_mcp_test_add_post(
 			[
@@ -1196,7 +1196,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	public function test_revision_with_a_stale_page_template_leaves_the_parent_template(): void {
-		$GLOBALS['_bricks_mcp_test_page_templates'] = [ 'landing.php' => 'Landing' ];
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
 		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
 		bricks_mcp_test_add_post(
 			[

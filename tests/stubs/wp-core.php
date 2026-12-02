@@ -33,6 +33,7 @@ function bricks_mcp_test_reset(): void {
 	$GLOBALS['_bricks_mcp_test_ability_calls']      = [];
 	$GLOBALS['_bricks_mcp_test_actions']            = [];
 	$GLOBALS['_bricks_mcp_test_page_templates']     = [];
+	$GLOBALS['shortcode_tags']                      = [];
 	$GLOBALS['_bricks_mcp_test_wp_update_post_error_after_save'] = false;
 	// An array turns on the request's post cache in get_post(), as WordPress keeps it; null leaves it off.
 	$GLOBALS['_bricks_mcp_test_post_cache'] = null;
@@ -58,6 +59,10 @@ if ( ! class_exists( 'WP_Post' ) ) {
 		public string $post_title = '';
 		/** @var string */
 		public string $post_name = '';
+		/** @var string */
+		public string $post_content = '';
+		/** @var string */
+		public string $post_excerpt = '';
 
 		/**
 		 * @param array<string, mixed> $fields Post fields.
@@ -549,30 +554,6 @@ if ( ! function_exists( 'get_page_template_slug' ) ) {
 		}
 		$template = get_post_meta( $post->ID, '_wp_page_template', true );
 		return ! $template || 'default' === $template ? '' : $template;
-	}
-}
-
-if ( ! class_exists( 'WP_Theme' ) ) {
-	/**
-	 * Minimal WP_Theme stub; page templates come from `_bricks_mcp_test_page_templates`.
-	 */
-	class WP_Theme {
-		/**
-		 * Page templates the theme provides, file => name.
-		 *
-		 * @param int|WP_Post|null $post      Post.
-		 * @param string           $post_type Post type.
-		 * @return array<string, string>
-		 */
-		public function get_page_templates( int|WP_Post|null $post = null, string $post_type = 'page' ): array {
-			return $GLOBALS['_bricks_mcp_test_page_templates'];
-		}
-	}
-}
-
-if ( ! function_exists( 'wp_get_theme' ) ) {
-	function wp_get_theme( string $stylesheet = '', string $theme_root = '' ): WP_Theme {
-		return new WP_Theme();
 	}
 }
 
