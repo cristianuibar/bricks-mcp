@@ -597,6 +597,34 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A button to #faq was reported as dangling when a rich-text element on the page renders a heading with id="faq" (#674).
+	 *
+	 * @return void
+	 */
+	public function test_link_to_a_fragment_in_rich_text_html_is_not_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => '<h2 id="faq">Questions</h2><p>Answers</p>' ] ),
+				$this->element( 'rtx002', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span id="deep-anchor">Deep</span>' ] ),
+				$this->element( 'btn020', 'button', $link( '#faq' ) ),
+				$this->element( 'btn021', 'button', $link( '#deep-anchor' ) ),
+				$this->element( 'btn022', 'button', $link( '#gone' ) ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn022' ] ], $this->ids_by_type( $report ) );
+	}
+
+	/**
 	 * A leftover domain in logoText is printed as the logo alt on every page (#656), also with a query or fragment (#667).
 	 *
 	 * @return void
