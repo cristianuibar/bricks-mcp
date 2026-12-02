@@ -386,6 +386,27 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * An aria-label or title attribute with an array value was read as the text "Array" and named the link (#666).
+	 *
+	 * @return void
+	 */
+	public function test_array_valued_label_attributes_do_not_name_a_link(): void {
+		$link = [
+			'type' => 'external',
+			'url'  => '/contul-meu/',
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'icon01', 'icon', [ 'link' => $link, '_attributes' => [ [ 'name' => 'aria-label', 'value' => [] ] ] ] ),
+				$this->element( 'icon02', 'icon', [ 'link' => $link, '_attributes' => [ [ 'name' => 'title', 'value' => [ 'Facebook' ] ] ] ] ),
+				$this->element( 'icon03', 'icon', [ 'link' => $link, '_attributes' => [ [ 'name' => 'aria-label', 'value' => 'Facebook' ] ] ] ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * An icon whose aria-labelledby points to an empty or missing element was reported clean (#664), also after following the ariaLabel fix.
 	 *
 	 * @return void
