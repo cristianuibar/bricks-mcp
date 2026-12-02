@@ -386,6 +386,33 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * Each linked image loaded its attachment's alt text in its own post meta query (#668).
+	 *
+	 * @return void
+	 */
+	public function test_linked_image_alt_text_loads_in_one_query(): void {
+		$elements = [];
+
+		for ( $attachment = 100; $attachment < 200; $attachment++ ) {
+			bricks_mcp_test_add_post( [ 'ID' => $attachment, 'post_type' => 'attachment' ], [ '_wp_attachment_image_alt' => 100 === $attachment ? '' : 'Partner logo' ] );
+			$elements[] = $this->element( 'img' . $attachment, 'image', [ 'image' => [ 'id' => $attachment ], 'link' => 'url', 'url' => [ 'type' => 'external', 'url' => 'https://partner.example' ] ] );
+		}
+
+		$this->fake_elements( $elements );
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$report                                      = $this->diagnose();
+		$queries                                     = $GLOBALS['_bricks_mcp_test_post_meta_queries'];
+
+		$GLOBALS['_bricks_mcp_test_post_meta_cache']   = [];
+		$GLOBALS['_bricks_mcp_test_post_meta_queries'] = 0;
+		$this->fake_elements( [] );
+		$this->diagnose();
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'img100' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( 1, $queries - $GLOBALS['_bricks_mcp_test_post_meta_queries'] );
+	}
+
+	/**
 	 * An aria-label or title attribute with an array value was read as the text "Array" and named the link (#666).
 	 *
 	 * @return void

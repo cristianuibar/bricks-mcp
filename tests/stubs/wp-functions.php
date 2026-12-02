@@ -572,8 +572,19 @@ if ( ! function_exists( 'get_users' ) ) {
 }
 
 if ( ! function_exists( 'update_postmeta_cache' ) ) {
-	function update_postmeta_cache( array $post_ids ): void {
-		// No-op in tests.
+	function update_postmeta_cache( array $post_ids ): array|false {
+		if ( ! is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ) {
+			return false;
+		}
+		// Like update_meta_cache(), one query loads the meta of every listed post not cached yet.
+		$missing = array_diff( array_unique( array_map( 'intval', $post_ids ) ), array_keys( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ) );
+		if ( [] !== $missing ) {
+			++$GLOBALS['_bricks_mcp_test_post_meta_queries'];
+		}
+		foreach ( $missing as $post_id ) {
+			$GLOBALS['_bricks_mcp_test_post_meta_cache'][ $post_id ] = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
+		}
+		return array_intersect_key( $GLOBALS['_bricks_mcp_test_post_meta_cache'], array_flip( array_map( 'intval', $post_ids ) ) );
 	}
 }
 
