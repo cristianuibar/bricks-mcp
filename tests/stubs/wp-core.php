@@ -34,6 +34,7 @@ function bricks_mcp_test_reset(): void {
 	$GLOBALS['_bricks_mcp_test_actions']            = [];
 	$GLOBALS['_bricks_mcp_test_page_templates']     = [];
 	$GLOBALS['shortcode_tags']                      = [];
+	$GLOBALS['_bricks_mcp_test_wp_update_post_error_after_save'] = false;
 	// An array turns on the request's post cache in get_post(), as WordPress keeps it; null leaves it off.
 	$GLOBALS['_bricks_mcp_test_post_cache'] = null;
 	// An array turns on the request's post meta cache in get_post_meta(), as WordPress keeps it; null leaves it off.
@@ -522,10 +523,37 @@ if ( ! function_exists( 'wp_update_post' ) ) {
 		if ( ! $post ) {
 			return $wp_error ? new WP_Error( 'invalid_post', 'Invalid post ID.' ) : 0;
 		}
+		// Like wp_insert_post(), the row is written first; a page template comes from the post when not given.
+		$template = (string) ( $fields['page_template'] ?? get_page_template_slug( $post ) );
+		unset( $fields['page_template'] );
 		foreach ( $fields as $key => $value ) {
 			$post->$key = $value;
 		}
+		// A test sets this to fail the way a hook or late check does after the row is saved.
+		if ( ! empty( $GLOBALS['_bricks_mcp_test_wp_update_post_error_after_save'] ) ) {
+			return $wp_error ? new WP_Error( 'late_error', 'Late failure.' ) : 0;
+		}
+		if ( '' !== $template ) {
+			if ( 'default' !== $template && ! isset( wp_get_theme()->get_page_templates( $post )[ $template ] ) ) {
+				if ( $wp_error ) {
+					return new WP_Error( 'invalid_page_template', 'Invalid page template.' );
+				}
+				$template = 'default';
+			}
+			update_post_meta( $post->ID, '_wp_page_template', $template );
+		}
 		return $post->ID;
+	}
+}
+
+if ( ! function_exists( 'get_page_template_slug' ) ) {
+	function get_page_template_slug( int|WP_Post|null $post = null ): string|false {
+		$post = get_post( $post );
+		if ( ! $post ) {
+			return false;
+		}
+		$template = get_post_meta( $post->ID, '_wp_page_template', true );
+		return ! $template || 'default' === $template ? '' : $template;
 	}
 }
 

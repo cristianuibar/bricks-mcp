@@ -324,7 +324,7 @@ final class Content implements Module {
 	private function set_post_status_definition(): array {
 		return [
 			'label'               => __( 'Set post status', 'bricks-mcp' ),
-			'description'         => __( 'Change the status of a post, page or Bricks template: publish, draft, pending, private, or future (scheduled, needs `date`). Bricks creates templates as drafts and cannot publish them, so use this to publish a template. Publishing, scheduling and making private need the post type\'s publish capability; templates also need Bricks builder access. Refused while another user is editing the post. Returns the previous and new status.', 'bricks-mcp' ),
+			'description'         => __( 'Change the status of a post, page or Bricks template: publish, draft, pending, private, or future (scheduled, needs `date`). Bricks creates templates as drafts and cannot publish them, so use this to publish a template. Publishing, scheduling and making private need the post type\'s publish capability; templates also need Bricks builder access. Refused while another user is editing the post. Returns the previous and new status. A page template the active theme does not provide is reset to default, as the editor does, and named in `pageTemplateReset`.', 'bricks-mcp' ),
 			'category'            => self::CATEGORY,
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -349,9 +349,13 @@ final class Content implements Module {
 			'output_schema'       => [
 				'type'       => 'object',
 				'properties' => [
-					'postId'         => [ 'type' => 'integer' ],
-					'previousStatus' => [ 'type' => 'string' ],
-					'status'         => [ 'type' => 'string' ],
+					'postId'            => [ 'type' => 'integer' ],
+					'previousStatus'    => [ 'type' => 'string' ],
+					'status'            => [ 'type' => 'string' ],
+					'pageTemplateReset' => [
+						'type'        => 'string',
+						'description' => __( 'Present when the post named a page template the active theme does not provide: that template file, now reset to default so the change could save.', 'bricks-mcp' ),
+					],
 				],
 			],
 			'execute_callback'    => fn( $input ) => $this->set_post_status( (int) $input['postId'], (string) $input['status'], isset( $input['date'] ) ? (string) $input['date'] : '' ),
@@ -1426,17 +1430,54 @@ final class Content implements Module {
 			return new \WP_Error( 'bricks_mcp_post_locked', __( 'Another user is editing this post right now.', 'bricks-mcp' ), [ 'status' => 409 ] );
 		}
 
+		// wp_insert_post() rejects a page template the theme lacks only after it has saved the row, so reset it to default first, as the editor does.
+		$template = (string) get_page_template_slug( $post );
+		$reset    = '' !== $template && ! isset( wp_get_theme()->get_page_templates( $post )[ $template ] );
+
+		// WordPress writes a revision's template meta to its parent, so a reset there would change the parent's template.
+		if ( $reset && false !== wp_is_post_revision( $post ) ) {
+			return new \WP_Error(
+				'bricks_mcp_invalid_page_template',
+				/* translators: %s: page template file */
+				sprintf( __( 'This revision names page template "%s", which the active theme does not provide. Nothing was changed. Change the status of the parent post instead.', 'bricks-mcp' ), $template ),
+				[ 'status' => 409 ]
+			);
+		}
+
+		if ( $reset ) {
+			$update['page_template'] = 'default';
+		}
+
 		$updated = wp_update_post( $update, true );
 
 		if ( is_wp_error( $updated ) ) {
-			return new \WP_Error( 'bricks_mcp_status_failed', $updated->get_error_message(), [ 'status' => 500 ] );
+			// The row may already be saved when WordPress fails later, so report the stored status too.
+			$stored = get_post( $post_id )->post_status;
+
+			return new \WP_Error(
+				'bricks_mcp_status_failed',
+				$stored === $previous
+					? $updated->get_error_message()
+					/* translators: 1: stored post status, 2: WordPress error message */
+					: sprintf( __( 'WordPress saved the status as "%1$s" but then failed: %2$s', 'bricks-mcp' ), $stored, $updated->get_error_message() ),
+				[
+					'status'     => 500,
+					'postStatus' => $stored,
+				]
+			);
 		}
 
-		return [
+		$result = [
 			'postId'         => $post_id,
 			'previousStatus' => $previous,
 			'status'         => get_post( $post_id )->post_status,
 		];
+
+		if ( $reset ) {
+			$result['pageTemplateReset'] = $template;
+		}
+
+		return $result;
 	}
 
 	/**
