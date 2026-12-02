@@ -589,6 +589,8 @@ final class QualityTest extends TestCase {
 		$this->assertSame( [ 'dangling_fragment' => [ 'btn003', 'btn012', 'txt011', 'icon10', 'img010' ] ], $this->ids_by_type( $report ) );
 		$this->assertStringContainsString( 'links to "#brxe-sec001", but no element on this page has the id "brxe-sec001"', $report['issues'][0]['message'] );
 		$this->assertStringContainsString( 'bricks/update-element for btn003 and set link.url', $report['issues'][0]['fix'] );
+		// A target with _cssId pricing renders id="pricing", so the hint must name the "#" a bare _cssId lacks (#672).
+		$this->assertStringContainsString( 'set link.url to "#" plus the _cssId of the target element when it has one, for example "#pricing", else to "#brxe-" plus its element id.', $report['issues'][0]['fix'] );
 		$this->assertSame( 'img010', $report['issues'][4]['elementId'] );
 		$this->assertStringContainsString( 'bricks/update-element for img010 and set url.url', $report['issues'][4]['fix'] );
 		$this->assertStringContainsString( 'Send the complete current url with the change.', $report['issues'][4]['fix'] );
