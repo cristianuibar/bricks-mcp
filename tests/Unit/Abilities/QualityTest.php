@@ -625,6 +625,37 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A button to #faq.v2 passed with no matching id because a fragment with punctuation was skipped (#676).
+	 *
+	 * @return void
+	 */
+	public function test_link_to_a_fragment_with_punctuation_is_checked(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'sec001', 'section', [ '_cssId' => 'plan:pro' ] ),
+				$this->element( 'rtx001', 'text', [ 'text' => '<h2 id="q&amp;a">Questions</h2>' ] ),
+				$this->element( 'btn030', 'button', $link( '#faq.v2' ) ),
+				$this->element( 'btn031', 'button', $link( '#plan:pro' ) ),
+				$this->element( 'btn032', 'button', $link( '#q&a' ) ),
+				$this->element( 'btn033', 'button', $link( '#faq%2Ev2' ) ),
+				$this->element( 'btn034', 'button', $link( '#faq-{post_id}' ) ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn030' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'links to "#faq.v2", but no element on this page has the id "faq.v2"', $report['issues'][0]['message'] );
+	}
+
+	/**
 	 * A leftover domain in logoText is printed as the logo alt on every page (#656), also with a query or fragment (#667).
 	 *
 	 * @return void
