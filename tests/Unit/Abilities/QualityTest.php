@@ -310,7 +310,7 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
-	 * The guide a client reads must list the query check diagnose-page runs, not call query settings unchecked (#660).
+	 * The guide a client reads must list the query check diagnose-page runs, not call query settings unchecked (#660, #682).
 	 *
 	 * @return void
 	 */
@@ -324,8 +324,9 @@ final class QualityTest extends TestCase {
 		$guide = wp_get_ability( 'bricks-mcp/get-guide' )->execute();
 
 		$this->assertStringContainsString( "\n- `" . $type . '`', $guide, $type . ' is missing from the diagnose-page issue types.' );
-		$this->assertSame( 1, preg_match( '/^Not checked\b.*$/m', $guide, $not_checked ) );
-		$this->assertStringNotContainsString( 'malformed query', $not_checked[0] );
+		// The whole paragraph up to the blank line, joined, so a wrapped line cannot hide the old wording (#682).
+		$this->assertSame( 1, preg_match( '/^Not checked\b.*?(?=\n\s*\n|\z)/ms', $guide, $not_checked ) );
+		$this->assertStringNotContainsString( 'malformed query', (string) preg_replace( '/\s+/', ' ', $not_checked[0] ) );
 	}
 
 	/**
