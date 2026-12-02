@@ -1537,7 +1537,7 @@ final class Quality implements Module {
 		}
 
 		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
-			if ( is_array( $attribute ) && in_array( strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ), self::LINK_NAME_ATTRIBUTES, true ) && '' !== trim( (string) ( $attribute['value'] ?? '' ) ) ) {
+			if ( is_array( $attribute ) && in_array( strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ), self::LINK_NAME_ATTRIBUTES, true ) && is_scalar( $attribute['value'] ?? null ) && '' !== trim( (string) $attribute['value'] ) ) {
 				return true;
 			}
 		}
