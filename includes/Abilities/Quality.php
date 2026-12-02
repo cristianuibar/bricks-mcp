@@ -1210,8 +1210,8 @@ final class Quality implements Module {
 			}
 
 			foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
-				if ( is_array( $attribute ) && 'id' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
-					$anchors[] = trim( (string) ( $attribute['value'] ?? '' ) );
+				if ( is_array( $attribute ) && 'id' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) && is_scalar( $attribute['value'] ?? null ) ) {
+					$anchors[] = trim( (string) $attribute['value'] );
 				}
 			}
 		}

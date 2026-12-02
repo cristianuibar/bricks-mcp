@@ -656,6 +656,33 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * An id attribute with an array value was read as the text "Array", so a link to #Array passed (#677).
+	 *
+	 * @return void
+	 */
+	public function test_array_valued_id_attribute_is_not_a_fragment_target(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'div040', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => [] ] ] ] ),
+				$this->element( 'div041', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => [ 'faq' ] ] ] ] ),
+				$this->element( 'div042', 'div', [ '_attributes' => [ [ 'name' => 'id', 'value' => 'pricing' ] ] ] ),
+				$this->element( 'btn040', 'button', $link( '#Array' ) ),
+				$this->element( 'btn041', 'button', $link( '#faq' ) ),
+				$this->element( 'btn042', 'button', $link( '#pricing' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn040', 'btn041' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A leftover domain in logoText is printed as the logo alt on every page (#656), also with a query or fragment (#667).
 	 *
 	 * @return void
