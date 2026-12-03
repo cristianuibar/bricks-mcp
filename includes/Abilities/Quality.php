@@ -242,7 +242,7 @@ final class Quality implements Module {
 			$this->lint_fallback_content( $post_id, $area ),
 			$this->lint_page_settings( $post_id ),
 			$this->lint_seo_output( $post_id, $area ),
-			$this->lint_elements( $elements, $context ),
+			$this->lint_elements( $elements, $context, 'content' === $area ? $this->template_areas( $post_id ) : [] ),
 			$this->skipped_checks( $context, $elements )
 		);
 		$errors   = $this->count_severity( $issues, 'error' );
@@ -332,6 +332,41 @@ final class Quality implements Module {
 		$type = get_post_meta( $post_id, '_bricks_template_type', true );
 
 		return in_array( $type, [ 'header', 'footer' ], true ) ? $type : 'content';
+	}
+
+	/**
+	 * Elements of the active header and footer templates Bricks renders around a post, as element lists in render order (header first).
+	 *
+	 * Each read keeps the permission check of its ability; a template that cannot be resolved or read is left out.
+	 * A template post is rendered inside other pages, so it has no header or footer of its own here.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return array{header?: array<int, array<int, array<string, mixed>>>, footer?: array<int, array<int, array<string, mixed>>>}
+	 */
+	private function template_areas( int $post_id ): array {
+		if ( 'bricks_template' === get_post_type( $post_id ) ) {
+			return [];
+		}
+
+		$resolved = Access::run_bricks_ability( 'bricks-mcp/resolve-templates', [ 'postId' => $post_id ] );
+
+		if ( is_wp_error( $resolved ) || ! is_array( $resolved['slots'] ?? null ) ) {
+			return [];
+		}
+
+		$areas = [];
+
+		foreach ( [ 'header', 'footer' ] as $slot ) {
+			foreach ( (array) ( $resolved['slots'][ $slot ]['activeIds'] ?? [] ) as $template_id ) {
+				$read = is_int( $template_id ) && $template_id > 0 ? Access::run_bricks_ability( 'bricks/get-page-elements', [ 'postId' => $template_id ] ) : null;
+
+				if ( is_array( $read ) && is_array( $read['elements'] ?? null ) ) {
+					$areas[ $slot ][] = array_values( array_filter( $read['elements'], 'is_array' ) );
+				}
+			}
+		}
+
+		return $areas;
 	}
 
 	/**
@@ -671,17 +706,19 @@ final class Quality implements Module {
 	/**
 	 * Run every element check.
 	 *
-	 * @param array<int, array<string, mixed>> $elements Elements of the page.
-	 * @param array<string, mixed>             $context  Reference data.
+	 * @param array<int, array<string, mixed>> $elements  Elements of the page.
+	 * @param array<string, mixed>             $context   Reference data.
+	 * @param array<string, array<int, array>> $templates Header and footer elements rendered around the page, from template_areas().
 	 * @return array<int, array<string, mixed>>
 	 */
-	private function lint_elements( array $elements, array $context ): array {
+	private function lint_elements( array $elements, array $context, array $templates ): array {
 		$ids    = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
 		$issues = [];
 
 		$this->prime_image_alts( $elements );
 
-		$labels = $this->label_ids( $elements );
+		// The header renders before the page and the footer after it, so a label id resolves in that order.
+		$labels = $this->label_ids( [ ...$templates['header'] ?? [], $elements, ...$templates['footer'] ?? [] ] );
 
 		foreach ( $elements as $element ) {
 			$id       = $this->printable_id( $element['id'] ?? null );
@@ -1234,40 +1271,45 @@ final class Quality implements Module {
 	 * Only ids an aria-labelledby on the page references are checked, so an image no label points to reads no attachment meta; other ids hold null.
 	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
 	 *
-	 * @param array<int, array<string, mixed>> $elements Elements of the page.
+	 * @param array<int, array<int, array<string, mixed>>> $areas Element lists of the rendered page (header, page, footer) in render order.
 	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>}
 	 */
-	private function label_ids( array $elements ): array {
-		$by_id = [];
+	private function label_ids( array $areas ): array {
+		$referenced = [];
 
-		foreach ( $elements as $element ) {
-			if ( is_scalar( $element['id'] ?? null ) ) {
-				$by_id[ (string) $element['id'] ] = $element;
+		foreach ( $areas as $elements ) {
+			foreach ( $elements as $element ) {
+				$referenced += array_flip( $this->labelledby_refs( $this->settings_of( $element ) ) );
 			}
 		}
 
-		$referenced = [];
-
-		foreach ( $elements as $element ) {
-			$referenced += array_flip( $this->labelledby_refs( $this->settings_of( $element ) ) );
-		}
-
-		$named     = [];
 		$labels    = [];
 		$unchecked = [];
 
-		// The first element with an id is the one the browser resolves, and an element renders before the HTML in its text.
-		foreach ( $elements as $element ) {
-			$text    = $this->settings_of( $element )['text'] ?? null;
-			$anchors = array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), null );
-			$checked = [] !== array_intersect_key( $anchors, $referenced );
-			$labels += $checked ? array_fill_keys( array_keys( $anchors ), $this->renders_name( $element, $by_id, $named ) ) : $anchors;
-			$inline  = $this->inline_label_ids( $text );
+		foreach ( $areas as $elements ) {
+			// Element ids are unique only within one template, so children resolve within their own area.
+			$by_id = [];
+			$named = [];
 
-			if ( null === $inline ) {
-				$unchecked[] = $text;
-			} else {
-				$labels += $inline;
+			foreach ( $elements as $element ) {
+				if ( is_scalar( $element['id'] ?? null ) ) {
+					$by_id[ (string) $element['id'] ] = $element;
+				}
+			}
+
+			// The first element with an id is the one the browser resolves, and an element renders before the HTML in its text.
+			foreach ( $elements as $element ) {
+				$text    = $this->settings_of( $element )['text'] ?? null;
+				$anchors = array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), null );
+				$checked = [] !== array_intersect_key( $anchors, $referenced );
+				$labels += $checked ? array_fill_keys( array_keys( $anchors ), $this->renders_name( $element, $by_id, $named ) ) : $anchors;
+				$inline  = $this->inline_label_ids( $text );
+
+				if ( null === $inline ) {
+					$unchecked[] = $text;
+				} else {
+					$labels += $inline;
+				}
 			}
 		}
 
