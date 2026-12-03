@@ -1562,6 +1562,15 @@ final class QualityTest extends TestCase {
 		$this->assertStringContainsString( 'excerpt', $report['issues'][0]['fix'] );
 	}
 
+	public function test_shortcode_text_next_to_an_html_attribute_pattern_is_warned_without_the_pattern(): void {
+		$this->add_legacy_page( [ 'post_content' => '<form><input pattern="[0-9A-F]{6}"></form><p>[vc_row]</p>' ] );
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'legacy_fallback_shortcodes' => [ null ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( '([vc_row])', $report['issues'][0]['message'] );
+	}
+
 	/**
 	 * Legacy pages whose fallback content cannot leak.
 	 *
@@ -1575,6 +1584,7 @@ final class QualityTest extends TestCase {
 			'only footnote numbers'     => [ [ 'post_content' => '<p>Price [1] in [2026] and [12-3]</p>' ], [] ],
 			'incomplete opening tag'    => [ [ 'post_content' => '<p>Bookings open for [March 1, April 1)</p>' ], [] ],
 			'bracket before the close'  => [ [ 'post_content' => '<p>Open [March 1, April 1) and [June 1, July 1) [1]</p>' ], [] ],
+			'HTML validation pattern'   => [ [ 'post_content' => '<p>Hex <input pattern="[0-9A-F]{6}" title="[A-Z]"></p>' ], [] ],
 		];
 	}
 

@@ -633,7 +633,8 @@ final class Quality implements Module {
 			return [];
 		}
 
-		preg_match_all( self::SHORTCODE_PATTERN, (string) $post->post_content, $matches );
+		// Excerpts strip HTML tags, so a bracket inside a tag, such as <input pattern="[0-9A-F]{6}">, never shows as text.
+		preg_match_all( self::SHORTCODE_PATTERN, wp_strip_all_tags( (string) $post->post_content ), $matches );
 		$tags = array_values( array_filter( array_unique( $matches[1] ), static fn( string $tag ): bool => ! shortcode_exists( $tag ) ) );
 
 		if ( [] === $tags ) {
