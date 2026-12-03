@@ -993,7 +993,6 @@ final class ContentTest extends TestCase {
 	 */
 	public function test_bricks_disable_filters_do_not_hide_stale_bricks_robots(): void {
 		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
-		update_option( 'rank_math_registration_skip', true );
 		// Run registered filters from the global apply_filters(), as WordPress would, so qualified and unqualified calls both see them.
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		// Like `! is_page( 42 )`: true outside the page request, false on the published page.
@@ -1038,7 +1037,7 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * Rank Math prints no head output until its registration is connected or skipped, so saved meta is reported as not live.
+	 * Rank Math prints no head output while its registration is invalid, so saved meta is reported as not live.
 	 *
 	 * @runInSeparateProcess
 	 * @preserveGlobalState disabled
@@ -1046,7 +1045,8 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	public function test_unfinished_rank_math_setup_is_reported(): void {
-		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		eval( 'final class RankMath {} function rank_math(): object { return (object) [ "registration" => (object) [ "invalid" => $GLOBALS["_bricks_mcp_test_rank_math_invalid"] ] ]; }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin in this separate test process only.
+		$GLOBALS['_bricks_mcp_test_rank_math_invalid'] = true;
 		update_option(
 			'bricks_global_settings',
 			[
@@ -1069,20 +1069,7 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'Roofing in Cluj', get_post_meta( self::POST_ID, 'rank_math_title', true ) );
 		$this->assertSame( $read['audit']['warnings'], $write['warnings'] );
 
-		update_option( 'rank_math_connect_data', [ 'connected' => true ] );
-		$this->assertSame( [ 'rank_math_setup_unfinished' ], array_column( $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'], 'type' ) );
-
-		update_option(
-			'rank_math_connect_data',
-			[
-				'connected' => true,
-				'api_key'   => 'encrypted-key',
-			]
-		);
-		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
-
-		update_option( 'rank_math_connect_data', false );
-		update_option( 'rank_math_registration_skip', '1' );
+		$GLOBALS['_bricks_mcp_test_rank_math_invalid'] = false;
 		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
 	}
 

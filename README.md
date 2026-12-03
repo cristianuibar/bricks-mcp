@@ -97,7 +97,7 @@ Each ability has a `permission_callback` that mirrors Bricks:
 
 When more than one SEO plugin is active, the SEO abilities read and write the first of Yoast SEO, Rank Math, SEOPress and Slim SEO. The others may print their own tags, and `get-seo` lists them in `audit.activeSeoPlugins` with a `multiple_seo_plugins` warning.
 
-Rank Math prints no head tags until its setup wizard's account step is connected or skipped. While it is not, `get-seo`, `update-seo` and `diagnose-page` add a `rank_math_setup_unfinished` warning: the SEO meta is saved but will not render until the setup is completed or skipped in Rank Math.
+Rank Math prints no head tags while its registration (the setup wizard's account step) is neither connected nor skipped. In that state, `get-seo`, `update-seo` and `diagnose-page` add a `rank_math_setup_unfinished` warning: the SEO meta is saved but will not render until the setup is completed or skipped in Rank Math.
 
 `focusKeyword` is one string. Rank Math and SEOPress keep several keywords in it separated by commas, and `update-seo` replaces the whole list.
 

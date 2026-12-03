@@ -763,22 +763,18 @@ final class Content implements Module {
 	}
 
 	/**
-	 * Whether Rank Math loads its head output: its registration was skipped or connected (Rank Math's is_invalid_registration()).
+	 * Whether Rank Math loads its head output, read from the registration flag its frontend checks.
 	 *
 	 * @return bool
 	 */
 	private function rank_math_prints_head(): bool {
-		if ( defined( 'RANK_MATH_REGISTRATION_SKIP' ) && constant( 'RANK_MATH_REGISTRATION_SKIP' ) ) {
+		if ( ! function_exists( 'rank_math' ) ) {
 			return true;
 		}
 
-		if ( (bool) get_option( 'rank_math_registration_skip' ) ) {
-			return true;
-		}
+		$registration = rank_math()->registration ?? null;
 
-		$connect = get_option( 'rank_math_connect_data' );
-
-		return is_array( $connect ) && ! empty( $connect['connected'] ) && ! empty( $connect['api_key'] );
+		return ! is_object( $registration ) || empty( $registration->invalid );
 	}
 
 	/**

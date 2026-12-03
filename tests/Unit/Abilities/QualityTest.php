@@ -801,7 +801,6 @@ final class QualityTest extends TestCase {
 	 */
 	public function test_stale_bricks_robots_next_to_an_seo_plugin_is_reported(): void {
 		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
-		update_option( 'rank_math_registration_skip', true );
 		update_option( 'bricks_global_settings', [ 'disableOpenGraph' => true ] );
 		update_post_meta(
 			7,
