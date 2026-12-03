@@ -1146,8 +1146,9 @@ final class Quality implements Module {
 			return [];
 		}
 
-		// Text HTML that could not be parsed may hold the target, so a fragment that is a whole id value in it is not reported; data-id or id="faq-old" does not hold #faq.
-		$target = '/(?<![\w-])id\s*=\s*["\']?\s*' . preg_quote( $fragment, '/' ) . '\s*(?=["\'\s>]|\z)/i';
+		// Text HTML that could not be parsed may hold the target, so a fragment that is a whole id value in it is not reported; data-id, id="faq-old" or id="faq " does not hold #faq.
+		$quoted = preg_quote( $fragment, '/' );
+		$target = '/(?<![\w-])id\s*=\s*(?:(["\'])' . $quoted . '(?:\1|\z)|' . $quoted . '(?=[\s>]|\z))/i';
 
 		if ( [] !== array_filter( $labels['unchecked'] ?? [], static fn( string $html ): bool => 1 === preg_match( $target, html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) ) {
 			return [];
@@ -1297,7 +1298,8 @@ final class Quality implements Module {
 
 		foreach ( $body->getElementsByTagName( '*' ) as $node ) {
 			if ( $node->hasAttribute( 'id' ) ) {
-				$labels += [ trim( $node->getAttribute( 'id' ) ) => $this->node_named( $node ) ];
+				// The browser matches the id with its spaces, so id="faq " is no target for #faq.
+				$labels += [ $node->getAttribute( 'id' ) => $this->node_named( $node ) ];
 			}
 		}
 
