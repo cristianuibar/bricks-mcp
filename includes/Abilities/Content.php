@@ -1467,10 +1467,26 @@ final class Content implements Module {
 			);
 		}
 
+		$stored = get_post( $post_id )->post_status;
+
+		// wp_insert_post() ignores a failed template meta write, so confirm the reset landed before reporting it.
+		if ( $reset && get_page_template_slug( $post_id ) === $template ) {
+			return new \WP_Error(
+				'bricks_mcp_page_template_reset_failed',
+				/* translators: 1: stored post status, 2: page template file */
+				sprintf( __( 'WordPress saved the status as "%1$s" but did not reset page template "%2$s" to default, so later saves of this post fail with invalid_page_template. Ask an administrator to set the _wp_page_template meta to default.', 'bricks-mcp' ), $stored, $template ),
+				[
+					'status'       => 500,
+					'postStatus'   => $stored,
+					'pageTemplate' => $template,
+				]
+			);
+		}
+
 		$result = [
 			'postId'         => $post_id,
 			'previousStatus' => $previous,
-			'status'         => get_post( $post_id )->post_status,
+			'status'         => $stored,
 		];
 
 		if ( $reset ) {
