@@ -36,6 +36,13 @@ final class DebugLogAccessTest extends TestCase {
 	 */
 	private const STALL_TIMEOUT = 1;
 
+	private const EARLIER_TARGET = 'bricks-mcp-access-test.log';
+
+	/**
+	 * @var list<array{string, string, int}>
+	 */
+	private array $requests = [];
+
 	/**
 	 * Logs a canary through the requesting site's WordPress and reports where it went.
 	 *
@@ -102,7 +109,7 @@ echo PHP_EOL, wp_json_encode(
 PHP;
 
 	protected function setUp(): void {
-		if ( ! in_array( $this->name(), [ 'test_fixtures_left_in_the_checkout_are_ignored_by_git', 'test_run_during_another_leaves_the_earlier_target_alone', 'test_cleanup_that_cannot_put_the_log_back_reports_it', 'test_planted_file_cut_short_leaves_the_log_to_go_back', 'test_directory_the_site_cannot_move_is_checked_in_place' ], true ) && gethostbyname( self::SERVER ) === self::SERVER ) {
+		if ( 'test_fixtures_left_in_the_checkout_are_ignored_by_git' !== $this->name() && gethostbyname( self::SERVER ) === self::SERVER ) {
 			$this->markTestSkipped( 'Needs the wp-env tests site: run npm run test:integration.' );
 		}
 	}
@@ -146,200 +153,63 @@ PHP;
 		$this->assert_symlinked_outside_log_denied();
 	}
 
-	/**
-	 * A directory left at the target an earlier run used does not stop the next run's HTTP check.
-	 *
-	 * The case once logged to this one fixed /tmp file, so a directory there failed the probe's
-	 * write before the log was requested. The file such a run logged to is moved aside for the
-	 * run and put back after it, so a reused tests site runs the check instead of skipping it.
-	 *
-	 * Every run starts from that file: whatever the site holds at the path is kept aside and a
-	 * regular file takes its place, so a fresh site does not pass by making the directory alone.
-	 * A directory the site cannot move aside, such as a root-owned one in the sticky /tmp, is
-	 * checked in place, as it was before that file was planted.
-	 */
+	public function test_regular_file_at_the_earlier_target_does_not_stop_the_symlink_check(): void {
+		$this->check_beside_earlier_target( 'file', 'earlier target ' . bin2hex( random_bytes( 8 ) ) );
+	}
+
 	public function test_directory_at_an_earlier_target_does_not_stop_the_symlink_check(): void {
-		$path              = '/tmp/bricks-mcp-access-test.log';
-		$steps             = self::earlier_target_steps( $path );
-		$planting          = $this->run_on_server( self::SERVER, $steps['plant'] );
-		$swapping          = '';
-		[ $planted ]       = explode( ' ', $planting );
-
-		try {
-			$this->assertNotSame( 'busy', $planted, "Another run holds {$path}.lock on the tests site, or one stopped before its cleanup: with no run going, put back what it kept under {$path}-<hex>, then remove the lock." );
-			$this->assertNotSame( 'blocked', $planted, "Could not put a regular file at {$path} on the tests site." );
-			$swapping       = $this->run_on_server( self::SERVER, $steps['swap'] );
-			[ $dir, $file ] = explode( ' ', $swapping ) + [ '', '' ];
-			$this->assertNotSame( 'blocked', $dir, "Could not make a directory at {$path} on the tests site." );
-			$this->assertSame( 'planted' === $planted ? 'moved' : 'kept', $file, "The regular file at {$path} was not moved aside." );
-			$this->assert_symlinked_outside_log_denied();
-		} catch ( SkippedTest $e ) {
-			// A skip ends the run as OK without the HTTP check, the way the case once skipped on this file.
-			$this->fail( "The check skipped on the regular file at {$path} instead of running: {$e->getMessage()}" );
-		} finally {
-			$undo     = $steps['restore']( $planting, $swapping );
-			$restored = '' === $undo ? '' : $this->run_on_server( self::SERVER, $undo );
-		}
-
-		$this->assertSame( 'back', $restored, "The regular file at {$path} did not come back as it was, or what the tests site held there is still under {$path}-<hex> with {$path}.lock." );
+		$this->check_beside_earlier_target( 'directory' );
 	}
 
 	/**
-	 * A run that starts while another uses the earlier target is refused before it touches the path.
+	 * A setup reply lost after Apache placed the fixture fails the case, which still removes its private /tmp folder.
 	 *
-	 * Each run keeps aside what it finds there and puts it back after, so two runs at once kept
-	 * each other's files: in some orders both cleanups reported success with the site's log left
-	 * under a -<hex> name. The second run now changes nothing and has nothing to undo, and the
-	 * first one's cleanup puts the log back and leaves nothing else behind.
-	 *
-	 * Needs no web server: it runs each step's PHP here, on a path of its own.
+	 * The reply is lost only once the setup page answered 200, so Apache placed the file. The case
+	 * goes through check_beside_earlier_target(), the caller that owns the cleanup, so a setup
+	 * moved out of that caller's try leaves the folder and fails here. A retry then reaches the denial.
 	 */
-	public function test_run_during_another_leaves_the_earlier_target_alone(): void {
-		$folder = sys_get_temp_dir() . '/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
-		$path   = "{$folder}/bricks-mcp-access-test.log";
-		$log    = "The site's own log\n";
-		mkdir( $folder );
-		file_put_contents( $path, $log );
-		$first  = self::earlier_target_steps( $path );
-		$second = self::earlier_target_steps( $path );
+	public function test_lost_setup_response_is_reported_and_the_retry_reaches_denial(): void {
+		$bytes    = 'sentinel ' . bin2hex( random_bytes( 8 ) );
+		$dir      = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$reported = null;
 
 		try {
-			$first_planting  = self::run_here( $first['plant'] );
-			$first_swapping  = self::run_here( $first['swap'] );
-			$second_planting = self::run_here( $second['plant'] );
-			$this->assertSame( [ 'planted held', 'made moved', 'busy' ], [ $first_planting, $first_swapping, $second_planting ] );
-			$this->assertSame( '', $second['restore']( $second_planting, '' ), 'The refused run has something to undo.' );
-			$first_restored = self::run_here( $first['restore']( $first_planting, $first_swapping ) );
-
-			clearstatcache();
-			$this->assertSame( 'back', $first_restored );
-			$this->assertSame( [ $path ], glob( "{$folder}/*" ), "The runs left more than the log in {$folder}." );
-			$this->assertSame( $log, file_get_contents( $path ) );
-		} finally {
-			foreach ( glob( "{$folder}/*" ) as $left ) {
-				is_dir( $left ) ? rmdir( $left ) : unlink( $left );
-			}
-			rmdir( $folder );
+			$this->check_beside_earlier_target( 'file', $bytes, $dir, true );
+		} catch ( AssertionFailedError $failure ) {
+			$reported = $failure->getMessage();
 		}
+		$this->assertSame( 'The response was lost.', $reported );
+		$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $dir, true ) . ";\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The failed case left its private /tmp folder.' );
+		foreach ( $this->requests as [ , $path ] ) {
+			if ( preg_match( '#^/wp-content/plugins/bricks-mcp/(bricks-mcp-access-test-[0-9a-f]+\.php)$#', $path, $page ) ) {
+				$this->assertFileDoesNotExist( dirname( __DIR__, 2 ) . '/' . $page[1], 'The failed case left a page in the checkout.' );
+			}
+		}
+
+		$this->check_beside_earlier_target( 'file', $bytes );
 	}
 
-	/**
-	 * A cleanup that cannot put the site's log back reports it, and keeps the lock so the next run stops too.
-	 *
-	 * A probe logging to the path can recreate it right after the cleanup removes its planted
-	 * file, so the log kept aside cannot go back there. The cleanup leaves the probe's file and
-	 * the kept log alone, prints lost instead of back, and leaves the lock for whoever puts the
-	 * log back by hand.
-	 *
-	 * Needs no web server: it runs each step's PHP here, on a path of its own.
-	 */
-	public function test_cleanup_that_cannot_put_the_log_back_reports_it(): void {
-		$folder = sys_get_temp_dir() . '/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
-		$path   = "{$folder}/bricks-mcp-access-test.log";
-		$log    = "The site's own log\n";
-		$probe  = "A probe's line\n";
-		mkdir( $folder );
-		file_put_contents( $path, $log );
-		$steps = self::earlier_target_steps( $path );
-		// The probe writes to the path as soon as the planted file is gone from it.
-		$recreate = 'namespace BricksMCP\Tests\Recreate;' . "\nfunction unlink( string \$file ): bool {\n\t\$gone = \\unlink( \$file );\n\t"
-			. var_export( $path, true ) . ' === $file && file_put_contents( $file, ' . var_export( $probe, true ) . " );\n\treturn \$gone;\n}\n";
+	public function test_lost_reply_to_making_the_private_tmp_removes_only_a_folder_this_case_made(): void {
+		$mine  = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$other = $this->make_private_tmp();
+		$bytes = 'other run ' . bin2hex( random_bytes( 8 ) );
 
 		try {
-			$planting = self::run_here( $steps['plant'] );
-			$swapping = self::run_here( $steps['swap'] );
-			$this->assertSame( [ 'planted held', 'made moved' ], [ $planting, $swapping ] );
-			$restored = self::run_here( $recreate . $steps['restore']( $planting, $swapping ) );
-
-			clearstatcache();
-			$this->assertSame( 'lost', $restored, 'The cleanup reported the log back while it was still kept aside.' );
-			$this->assertSame( $probe, file_get_contents( $path ) );
-			$kept = array_values( array_filter( glob( "{$path}-*" ), static fn ( string $file ): bool => file_get_contents( $file ) === $log ) );
-			$this->assertCount( 1, $kept, "The site's log is not kept aside next to {$path}." );
-			$this->assertDirectoryExists( "{$path}.lock", 'The cleanup removed the lock with the log still kept aside.' );
+			$this->place_earlier_target( $other, 'file', $bytes );
+			foreach ( [ $mine, $other ] as $dir ) {
+				$reported = null;
+				try {
+					$this->make_private_tmp( $dir, true );
+				} catch ( AssertionFailedError $failure ) {
+					$reported = $failure->getMessage();
+				}
+				$this->assertSame( 'The response was lost.', $reported );
+			}
+			$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $mine, true ) . ";\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The lost reply left the folder this case made.' );
+			$this->assertSame( $bytes, $this->read_earlier_target( $other ), 'The lost reply removed a folder another run made.' );
+			$this->assertSame( 'kept', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $other, true ) . ";\necho is_file( \$dir . '/owner' ) ? 'kept' : 'gone';" ), 'The lost reply removed the owner marker of another run.' );
 		} finally {
-			foreach ( glob( "{$folder}/*" ) as $left ) {
-				is_dir( $left ) ? rmdir( $left ) : unlink( $left );
-			}
-			rmdir( $folder );
-		}
-	}
-
-	/**
-	 * A planted file cut short by a full disk does not stop the cleanup from putting the site's log back.
-	 *
-	 * plant made its file at the path and wrote only part of it, so the cleanup found neither its
-	 * own file nor a free path: the site's log stayed under a -<hex> name with the lock kept. plant
-	 * now removes the part it wrote and reports blocked, and the cleanup puts the log back.
-	 *
-	 * Needs no web server: it runs each step's PHP here, on a path of its own.
-	 */
-	public function test_planted_file_cut_short_leaves_the_log_to_go_back(): void {
-		$folder = sys_get_temp_dir() . '/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
-		$path   = "{$folder}/bricks-mcp-access-test.log";
-		$log    = "The site's own log\n";
-		mkdir( $folder );
-		file_put_contents( $path, $log );
-		$steps = self::earlier_target_steps( $path );
-		// The disk fills after the first few bytes, as a full /tmp does.
-		$full = 'namespace BricksMCP\Tests\Full;' . "\nfunction fwrite( \$stream, string \$data ): int|false {\n\treturn \\fwrite( \$stream, substr( \$data, 0, 5 ) );\n}\n";
-
-		try {
-			$planting = self::run_here( $full . $steps['plant'] );
-			$this->assertSame( 'blocked held', $planting );
-			self::run_here( $steps['restore']( $planting, '' ) );
-
-			clearstatcache();
-			$this->assertSame( [ $path ], glob( "{$folder}/*" ), "The run left more than the log in {$folder}." );
-			$this->assertSame( $log, file_get_contents( $path ) );
-		} finally {
-			foreach ( glob( "{$folder}/*" ) as $left ) {
-				is_dir( $left ) ? rmdir( $left ) : unlink( $left );
-			}
-			rmdir( $folder );
-		}
-	}
-
-	/**
-	 * A directory at the earlier target that the site cannot move aside is checked in place, as before the planted file.
-	 *
-	 * A root-owned directory in the sticky /tmp cannot be renamed by the web server's user, so no
-	 * regular file can take its place. plant reports it present instead of blocked, swap keeps it,
-	 * and the cleanup leaves it and what it holds as they were and removes the lock.
-	 *
-	 * Needs no web server: it runs each step's PHP here, on a path of its own.
-	 */
-	public function test_directory_the_site_cannot_move_is_checked_in_place(): void {
-		$folder = sys_get_temp_dir() . '/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
-		$path   = "{$folder}/bricks-mcp-access-test.log";
-		$log    = "The site's own log\n";
-		mkdir( $folder );
-		mkdir( $path );
-		file_put_contents( "{$path}/debug.log", $log );
-		$steps = self::earlier_target_steps( $path );
-		// The sticky /tmp refuses to move another user's entry out of the path.
-		$sticky = 'namespace BricksMCP\Tests\Sticky;' . "\nfunction rename( string \$from, string \$to ): bool {\n\treturn "
-			. var_export( $path, true ) . " !== \$from && \\rename( \$from, \$to );\n}\n";
-
-		try {
-			$planting = self::run_here( $sticky . $steps['plant'] );
-			$swapping = self::run_here( $sticky . $steps['swap'] );
-			$this->assertSame( [ 'present none', 'present kept' ], [ $planting, $swapping ] );
-			$restored = self::run_here( $sticky . $steps['restore']( $planting, $swapping ) );
-
-			clearstatcache();
-			$this->assertSame( 'back', $restored );
-			$this->assertSame( [ $path ], glob( "{$folder}/*" ), "The run left more than the directory in {$folder}." );
-			$this->assertSame( [ "{$path}/debug.log" ], glob( "{$path}/*" ) );
-			$this->assertSame( $log, file_get_contents( "{$path}/debug.log" ) );
-		} finally {
-			foreach ( glob( "{$path}/*" ) as $left ) {
-				unlink( $left );
-			}
-			foreach ( glob( "{$folder}/*" ) as $left ) {
-				is_dir( $left ) ? rmdir( $left ) : unlink( $left );
-			}
-			rmdir( $folder );
+			$this->remove_private_tmp( $other );
 		}
 	}
 
@@ -527,11 +397,12 @@ PHP;
 	 */
 	public function test_visitor_cannot_read_shared_logs_folder( string $path ): void {
 		$canary = 'diagnostic canary ' . bin2hex( random_bytes( 8 ) );
-		$file   = dirname( __DIR__, 2 ) . '/logs/bricks-mcp-access-test.log';
+		$name   = 'bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) . '.log';
+		$file   = dirname( __DIR__, 2 ) . '/logs/' . $name;
 		file_put_contents( $file, $canary . "\n" );
 
 		try {
-			$this->assert_denied( self::SERVER, $path . '/bricks-mcp-access-test.log', $canary );
+			$this->assert_denied( self::SERVER, $path . '/' . $name, $canary );
 		} finally {
 			unlink( $file );
 		}
@@ -784,13 +655,16 @@ PHP;
 	/**
 	 * Runs PHP code on a site's web server and returns what it prints.
 	 */
-	private function run_on_server( string $server, string $code ): string {
+	private function run_on_server( string $server, string $code, bool $lose_response = false ): string {
 		$page = $this->write_page( $code );
 		$file = dirname( __DIR__, 2 ) . '/' . $page;
 
 		try {
 			[ $status, $body ] = $this->get( $server, '/wp-content/plugins/bricks-mcp/' . $page );
 			$this->assertSame( 200, $status, "The page failed on {$server}:\n{$body}" );
+			if ( $lose_response ) {
+				$this->fail( 'The response was lost.' );
+			}
 
 			return $body;
 		} finally {
@@ -801,79 +675,83 @@ PHP;
 	}
 
 	/**
-	 * Runs PHP code in a PHP process of its own here and returns what it prints, the way run_on_server() does on a site.
+	 * Places the earlier target in a private /tmp folder of its own, runs the symlink check beside it, and removes the folder.
+	 *
+	 * @param string $dir                 The private folder, '' for a fresh name.
+	 * @param bool   $lose_setup_response Whether the reply to placing the target is lost.
 	 */
-	private static function run_here( string $code ): string {
-		return (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) );
+	private function check_beside_earlier_target( string $kind, string $bytes = '', string $dir = '', bool $lose_setup_response = false ): void {
+		$dir = $this->make_private_tmp( $dir );
+
+		try {
+			$this->place_earlier_target( $dir, $kind, $bytes, $lose_setup_response );
+			$this->run_symlink_check( $dir );
+			$this->assertSame( 'file' === $kind ? $bytes : 'directory', $this->read_earlier_target( $dir ) );
+		} finally {
+			$this->remove_private_tmp( $dir );
+		}
 	}
 
-	/**
-	 * The PHP each step of the earlier-target check runs, for the regular file an earlier run logged to at $path.
-	 *
-	 * plant first makes the lock <path>.lock, so one run at a time uses the path: a run that finds
-	 * the lock prints busy and changes nothing. It then keeps whatever is at the path aside under a
-	 * fresh -<hex> name and puts that file there, removing it and printing blocked when it cannot
-	 * write all of it; swap moves it aside under another and makes a directory in its place. A directory plant cannot move aside stays and plant prints present,
-	 * so the check runs against it in place. restore, given what both printed, undoes what they did
-	 * and removes the lock last. It moves nothing over what is at the path and deletes only its own
-	 * planted file. It prints back only when that file was there as planted, or the directory is
-	 * still there, and what the site held is back at the path; when that cannot go back, it prints
-	 * lost and keeps the lock.
-	 *
-	 * @return array{plant: string, swap: string, restore: \Closure(string, string): string} restore's code is '' when there is nothing to undo.
-	 */
-	private static function earlier_target_steps( string $path ): array {
-		$earlier = var_export( $path, true );
-		$aside   = var_export( $path . '-' . bin2hex( random_bytes( 8 ) ), true );
-		$held    = var_export( $path . '-' . bin2hex( random_bytes( 8 ) ), true );
-		$old_log = var_export( 'An earlier run logged here ' . bin2hex( random_bytes( 8 ) ) . "\n", true );
-		$lock    = var_export( $path . '.lock', true );
-		// fopen( 'x' ) and link() fail on whatever is at the path, so nothing put there between a check and a write is replaced.
-		$put_back = static fn ( string $from ): string => "@link( {$from}, {$earlier} ) && unlink( {$from} )";
+	private function make_private_tmp( string $dir = '', bool $lose_response = false ): string {
+		$dir   = '' === $dir ? '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) : $dir;
+		$path  = var_export( $dir, true );
+		$owner = var_export( bin2hex( random_bytes( 16 ) ), true );
 
-		return [
-			'plant'   => "if ( ! @mkdir( {$lock} ) ) {\n\texit( 'busy' );\n}\n\$held = ( file_exists( {$earlier} ) || is_link( {$earlier} ) ) && @rename( {$earlier}, {$held} );\n"
-				. "\$log = @fopen( {$earlier}, 'x' );\n\$whole = \$log && strlen( {$old_log} ) === @fwrite( \$log, {$old_log} );\n\$whole = \$log && fclose( \$log ) && \$whole;\n"
-				// A file cut short, as by a full disk, is not the planted one restore removes, so it would keep the log from going back.
-				. "\$log && ! \$whole && unlink( {$earlier} );\n\$present = ! \$held && is_dir( {$earlier} ) && ! is_link( {$earlier} );\n"
-				. "echo \$whole ? 'planted' : ( \$present ? 'present' : 'blocked' ), \$held ? ' held' : ' none';",
-			'swap'    => "\$moved = ! is_dir( {$earlier} ) && ( file_exists( {$earlier} ) || is_link( {$earlier} ) ) && @rename( {$earlier}, {$aside} );\n"
-				. "echo is_dir( {$earlier} ) ? 'present' : ( @mkdir( {$earlier} ) ? 'made' : 'blocked' ), \$moved ? ' moved' : ' kept';",
-			'restore' => static function ( string $planting, string $swapping ) use ( $earlier, $aside, $held, $old_log, $lock, $put_back ): string {
-				[ $planted, $kept ] = explode( ' ', $planting ) + [ '', '' ];
-				[ $dir, $file ]     = explode( ' ', $swapping ) + [ '', '' ];
-				if ( '' === $planted || 'busy' === $planted ) {
-					return '';
-				}
-				// Whatever is back where the directory was stays there.
-				$undo = ( 'made' === $dir ? "@rmdir( {$earlier} );\n" : '' ) . ( 'moved' === $file ? $put_back( $aside ) . ";\n" : '' );
-				if ( 'planted' === $planted ) {
-					$undo .= "\$back = is_file( {$earlier} ) && {$old_log} === file_get_contents( {$earlier} );\n\$back && unlink( {$earlier} );\n";
-				}
-				// A directory cannot be linked; renamed, it replaces at most an empty directory, never a file.
-				$undo .= '$returned = ' . ( 'held' === $kept ? "is_dir( {$held} ) && ! is_link( {$held} ) ? @rename( {$held}, {$earlier} ) : " . $put_back( $held ) : 'true' ) . ";\n";
-				if ( 'planted' === $planted ) {
-					$undo .= "echo \$back && \$returned ? 'back' : 'lost';\n";
-				} elseif ( 'present' === $planted ) {
-					$undo .= "echo is_dir( {$earlier} ) && ! is_link( {$earlier} ) ? 'back' : 'lost';\n";
-				}
+		try {
+			$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( ! @mkdir( \$dir, 0700 ) ) {\n\texit( 'refused' );\n}\nif ( false === file_put_contents( \$dir . '/owner', {$owner} ) ) {\n\t@unlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n\texit( 'refused' );\n}\nexit( 'ready' );", $lose_response ) ), "Could not create {$dir} on the tests site." );
+		} catch ( \Throwable $lost ) {
+			try {
+				$this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( {$owner} === @file_get_contents( \$dir . '/owner' ) ) {\n\tunlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n}" );
+			} finally {
+				throw $lost;
+			}
+		}
 
-				// What the site held stays locked under its -<hex> name until someone puts it back.
-				return $undo . "\$returned && rmdir( {$lock} );";
-			},
-		];
+		return $dir;
+	}
+
+	private function place_earlier_target( string $dir, string $kind, string $bytes = '', bool $lose_response = false ): void {
+		$path = var_export( $dir . '/' . self::EARLIER_TARGET, true );
+		$make = 'file' === $kind ? 'false !== file_put_contents( $path, ' . var_export( $bytes, true ) . ' )' : 'is_dir( $path ) || mkdir( $path )';
+		$code = "\$path = {$path};\nexit( {$make} ? 'ready' : 'refused' );";
+
+		$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, $code ) ) );
+		if ( $lose_response ) {
+			$this->assertSame( 'file' === $kind ? $bytes : 'directory', $this->read_earlier_target( $dir ), 'The setup did not plant the earlier target.' );
+			$this->fail( 'The response was lost.' );
+		}
+	}
+
+	private function read_earlier_target( string $dir ): string {
+		$path = var_export( $dir . '/' . self::EARLIER_TARGET, true );
+
+		return $this->run_on_server( self::SERVER, "\$path = {$path};\necho is_link( \$path ) ? 'link' : ( is_dir( \$path ) ? 'directory' : ( is_file( \$path ) ? file_get_contents( \$path ) : 'gone' ) );" );
+	}
+
+	private function remove_private_tmp( string $dir ): void {
+		$path = var_export( $dir, true );
+		$this->run_on_server( self::SERVER, "\$dir = {$path};\nforeach ( glob( \$dir . '/*' ) ?: [] as \$entry ) {\n\tis_dir( \$entry ) && ! is_link( \$entry ) ? @rmdir( \$entry ) : @unlink( \$entry );\n}\n@rmdir( \$dir );" );
+	}
+
+	private function run_symlink_check( string $dir ): void {
+		try {
+			$log = $this->assert_symlinked_outside_log_denied( $dir );
+		} catch ( SkippedTest $skipped ) {
+			$this->fail( "The check skipped beside {$dir}/" . self::EARLIER_TARGET . ' instead of running: ' . $skipped->getMessage() );
+		}
+		$this->assertContains( [ self::SERVER, $log, 403 ], $this->requests, "The check never requested {$log}." );
 	}
 
 	/**
 	 * Links a log in the denied logs folder to a file in the tests site's own /tmp and runs the configured check on it.
 	 *
-	 * The probe's write creates the target. It takes a fresh name per run and is removed after it,
-	 * so nothing an earlier run left in /tmp, a directory included, stops that write.
+	 *
+	 * @return string The log's URL path.
 	 */
-	private function assert_symlinked_outside_log_denied(): void {
+	private function assert_symlinked_outside_log_denied( string $dir = '/tmp' ): string {
 		$name   = 'bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) . '.log';
 		$link   = dirname( __DIR__, 2 ) . '/logs/' . $name;
-		$target = '/tmp/' . $name;
+		$target = "{$dir}/{$name}";
 
 		try {
 			$this->create_symlink( $target, $link );
@@ -883,15 +761,13 @@ PHP;
 			// The site sees the link: a regular file left in its place would report itself as its target.
 			$this->assertSame( $target, $site['target'] );
 			$this->assert_configured_log_denied( self::SERVER, $site, $canary );
+
+			return "/wp-content/logs/{$name}";
 		} finally {
 			if ( is_link( $link ) || file_exists( $link ) ) {
 				unlink( $link );
 			}
-			$file    = var_export( $target, true );
-			$removed = $this->run_on_server( self::SERVER, "echo ! file_exists( {$file} ) || unlink( {$file} ) ? 'removed' : 'left';" );
 		}
-
-		$this->assertSame( 'removed', $removed, "The tests site kept the target {$target}." );
 	}
 
 	/**
@@ -987,6 +863,7 @@ PHP;
 		stream_set_timeout( $stream, $timeout );
 
 		preg_match( '#^HTTP/\S+ (\d{3})#', stream_get_meta_data( $stream )['wrapper_data'][0], $matches );
+		$this->requests[] = [ $server, $path, (int) $matches[1] ];
 
 		return [ (int) $matches[1], $stream ];
 	}
