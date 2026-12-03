@@ -1276,6 +1276,8 @@ final class QualityTest extends TestCase {
 			'WordPress editor mode'     => [ [], [ '_bricks_editor_mode' => 'wordpress' ] ],
 			'only registered shortcode' => [ [ 'post_content' => '<p>[gallery ids="1"] [[vc_row]]</p>' ], [] ],
 			'only footnote numbers'     => [ [ 'post_content' => '<p>Price [1] in [2026] and [12-3]</p>' ], [] ],
+			'incomplete opening tag'    => [ [ 'post_content' => '<p>Bookings open for [March 1, April 1)</p>' ], [] ],
+			'bracket before the close'  => [ [ 'post_content' => '<p>Open [March 1, April 1) and [June 1, July 1) [1]</p>' ], [] ],
 		];
 	}
 
