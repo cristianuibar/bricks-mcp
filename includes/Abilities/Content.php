@@ -1437,8 +1437,8 @@ final class Content implements Module {
 		if ( $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $post )[ $template ] ) ) {
 			return new \WP_Error(
 				'bricks_mcp_invalid_page_template',
-				/* translators: %s: page template file */
-				sprintf( __( 'This revision names page template "%s", which the active theme does not provide. Nothing was changed. Change the status of the parent post instead.', 'bricks-mcp' ), $template ),
+				/* translators: %s: page template file, quoted */
+				sprintf( __( 'This revision names page template %s, which the active theme does not provide. Nothing was changed. Change the status of the parent post instead.', 'bricks-mcp' ), $this->quote_template( $template ) ),
 				[ 'status' => 409 ]
 			);
 		}
@@ -1485,8 +1485,8 @@ final class Content implements Module {
 		if ( $reset && get_page_template_slug( $post_id ) === $template ) {
 			return new \WP_Error(
 				'bricks_mcp_page_template_reset_failed',
-				/* translators: 1: stored post status, 2: page template file */
-				sprintf( __( 'WordPress saved the status as "%1$s" but did not reset page template "%2$s" to default, so later saves of this post fail with invalid_page_template. Ask an administrator to set the _wp_page_template meta to default.', 'bricks-mcp' ), $stored, $template ),
+				/* translators: 1: stored post status, 2: page template file, quoted */
+				sprintf( __( 'WordPress saved the status as "%1$s" but did not reset page template %2$s to default, so later saves of this post fail with invalid_page_template. Ask an administrator to set the _wp_page_template meta to default.', 'bricks-mcp' ), $stored, $this->quote_template( $template ) ),
 				[
 					'status'       => 500,
 					'postStatus'   => $stored,
@@ -1506,6 +1506,20 @@ final class Content implements Module {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Quote a stored page template for an error message on one line, cut to 100 characters.
+	 *
+	 * @param string $template Page template meta value.
+	 * @return string
+	 */
+	private function quote_template( string $template ): string {
+		if ( mb_strlen( $template ) > 100 ) {
+			$template = mb_substr( $template, 0, 99 ) . '…';
+		}
+
+		return (string) wp_json_encode( $template, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
 	}
 
 	/**
