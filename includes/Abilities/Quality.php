@@ -1350,15 +1350,16 @@ final class Quality implements Module {
 	/**
 	 * Whether a parsed node names an aria-labelledby: its aria-label, title or image alt, or text, aria-label, title or alt of a descendant that is not hidden.
 	 *
-	 * The referenced node itself counts even when hidden, as in the browser.
+	 * The referenced node itself counts even when hidden, as in the browser. An image is an img or an input of type image.
 	 *
 	 * @param \DOMElement $node Parsed element.
 	 * @return bool
 	 */
 	private function node_named( \DOMElement $node ): bool {
-		$tag = strtolower( $node->nodeName ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+		$tag   = strtolower( $node->nodeName ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+		$image = 'img' === $tag || ( 'input' === $tag && 'image' === strtolower( trim( $node->getAttribute( 'type' ) ) ) );
 
-		foreach ( 'img' === $tag ? [ 'aria-label', 'title', 'alt' ] : [ 'aria-label', 'title' ] as $attribute ) {
+		foreach ( $image ? [ 'aria-label', 'title', 'alt' ] : [ 'aria-label', 'title' ] as $attribute ) {
 			if ( '' !== $this->trim_space( $node->getAttribute( $attribute ) ) ) {
 				return true;
 			}
