@@ -1501,22 +1501,27 @@ final class Content implements Module {
 		$template = (string) get_page_template_slug( $current );
 		$reset    = ! $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
 
-		if ( $reset ) {
-			update_post_meta( $post_id, '_wp_page_template', 'default' );
-		}
+		// Write only over the stale value, so a template another request saved meanwhile is kept.
+		if ( $reset && ! update_post_meta( $post_id, '_wp_page_template', 'default', $template ) ) {
+			// A write that changed no row keeps the request's meta cache, so read the stored template again.
+			wp_cache_delete( $post_id, 'post_meta' );
 
-		// The meta write can fail, so confirm the reset landed before reporting it.
-		if ( $reset && get_page_template_slug( $post_id ) === $template ) {
-			return new \WP_Error(
-				'bricks_mcp_page_template_reset_failed',
-				/* translators: 1: stored post status, 2: page template file, quoted */
-				sprintf( __( 'WordPress saved the status as "%1$s" but did not reset page template %2$s to default, so later saves of this post fail with invalid_page_template. Ask an administrator to set the _wp_page_template meta to default.', 'bricks-mcp' ), $stored, $this->quote_template( $template ) ),
-				[
-					'status'       => 500,
-					'postStatus'   => $stored,
-					'pageTemplate' => $template,
-				]
-			);
+			// The meta write can fail, so report a stale template still stored instead of a reset.
+			if ( get_page_template_slug( $post_id ) === $template ) {
+				return new \WP_Error(
+					'bricks_mcp_page_template_reset_failed',
+					/* translators: 1: stored post status, 2: page template file, quoted */
+					sprintf( __( 'WordPress saved the status as "%1$s" but did not reset page template %2$s to default, so later saves of this post fail with invalid_page_template. Ask an administrator to set the _wp_page_template meta to default.', 'bricks-mcp' ), $stored, $this->quote_template( $template ) ),
+					[
+						'status'       => 500,
+						'postStatus'   => $stored,
+						'pageTemplate' => $template,
+					]
+				);
+			}
+
+			// Otherwise another request changed the template meanwhile, so nothing was reset.
+			$reset = false;
 		}
 
 		$result = [

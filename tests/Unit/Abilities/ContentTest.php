@@ -1397,6 +1397,44 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A valid template another request saves between the stale-template read and the reset is kept, and no reset is reported.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_corrected_meanwhile(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$previous                                    = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb']                             = new class() extends \wpdb {
+			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
+				if ( '_wp_page_template' === $where['meta_key'] ) {
+					// A REST edit in another request saves a template the theme provides just before this write.
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $where['post_id'] ]['_wp_page_template'] = 'landing.php';
+				}
+				return parent::update( $table, $data, $where, $format, $where_format );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
 	 * A multiline template that could not be reset stays one escaped quote in the error, with the raw value in its data.
 	 *
 	 * @return void

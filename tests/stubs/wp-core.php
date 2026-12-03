@@ -174,7 +174,7 @@ if ( ! function_exists( 'update_metadata' ) ) {
 		$meta       = $GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ] ?? [];
 		// Like WordPress, a value unchanged from the one in the request's meta cache returns false without a query.
 		$cached = is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ? ( $GLOBALS['_bricks_mcp_test_post_meta_cache'][ $object_id ] ?? $meta ) : $meta;
-		if ( array_key_exists( $meta_key, $cached ) && $cached[ $meta_key ] === $meta_value ) {
+		if ( empty( $prev_value ) && array_key_exists( $meta_key, $cached ) && $cached[ $meta_key ] === $meta_value ) {
 			return false;
 		}
 		$data = [
@@ -185,7 +185,12 @@ if ( ! function_exists( 'update_metadata' ) ) {
 		// Otherwise, like WordPress, it updates the existing row, or adds one through add_metadata(), and returns false when
 		// the query fails or changes no row, keeping the post's meta cache; only a write that changed a row clears it.
 		if ( array_key_exists( $meta_key, $meta ) ) {
-			$result = (bool) $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->postmeta, [ 'meta_value' => $meta_value ], array_diff_key( $data, [ 'meta_value' => true ] ) );
+			$where = array_diff_key( $data, [ 'meta_value' => true ] );
+			// Like WordPress, a previous value limits the update to the row that still holds it.
+			if ( ! empty( $prev_value ) ) {
+				$where['meta_value'] = maybe_serialize( $prev_value );
+			}
+			$result = (bool) $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->postmeta, [ 'meta_value' => $meta_value ], $where );
 		} else {
 			$result = $GLOBALS['wpdb']->insert( $GLOBALS['wpdb']->postmeta, $data ) ? $GLOBALS['wpdb']->insert_id : false;
 		}
@@ -260,7 +265,7 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
-		 * Update the post meta row matching post_id and meta_key.
+		 * Update the post meta row matching post_id and meta_key, and meta_value when given.
 		 *
 		 * @param string                $table        Table name.
 		 * @param array<string, mixed>  $data         Column values to set.
@@ -273,6 +278,9 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$post_id  = (int) $where['post_id'];
 			$meta_key = (string) $where['meta_key'];
 			if ( $this->postmeta !== $table || ! array_key_exists( $meta_key, $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [] ) ) {
+				return 0;
+			}
+			if ( isset( $where['meta_value'] ) && (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) !== (string) $where['meta_value'] ) {
 				return 0;
 			}
 			if ( (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) === (string) maybe_serialize( $data['meta_value'] ) ) {
