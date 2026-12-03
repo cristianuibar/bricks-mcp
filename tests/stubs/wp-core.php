@@ -66,6 +66,39 @@ if ( ! class_exists( 'WP_Post' ) ) {
 		public string $post_content = '';
 		/** @var string */
 		public string $post_excerpt = '';
+		// The other wp_posts columns, with WordPress's defaults.
+		/** @var string|int */
+		public $post_author = 0;
+		/** @var string */
+		public $post_date = '0000-00-00 00:00:00';
+		/** @var string */
+		public $post_date_gmt = '0000-00-00 00:00:00';
+		/** @var string */
+		public $comment_status = 'open';
+		/** @var string */
+		public $ping_status = 'open';
+		/** @var string */
+		public $post_password = '';
+		/** @var string */
+		public $to_ping = '';
+		/** @var string */
+		public $pinged = '';
+		/** @var string */
+		public $post_modified = '0000-00-00 00:00:00';
+		/** @var string */
+		public $post_modified_gmt = '0000-00-00 00:00:00';
+		/** @var string */
+		public $post_content_filtered = '';
+		/** @var int */
+		public $post_parent = 0;
+		/** @var string */
+		public $guid = '';
+		/** @var int */
+		public $menu_order = 0;
+		/** @var string */
+		public $post_mime_type = '';
+		/** @var string|int */
+		public $comment_count = 0;
 
 		/**
 		 * @param array<string, mixed> $fields Post fields.
@@ -395,14 +428,21 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$posts  = preg_quote( $this->posts, '/' );
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
 			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
-			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+AS\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s+AND\\s+p\\.post_status\\s*=\\s*{$quoted}\\s*$/i", $query, $matches ) ) {
+			$column = "{$utf8( 'p\\.(\\w+)' )}\\s*=\\s*{$utf8( $quoted )}";
+			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+AS\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}((?:\\s+AND\\s+{$column})*)\\s*$/i", $query, $matches ) ) {
 				$post_id  = (int) $matches[2];
 				$meta_key = stripslashes( $matches[3] );
 				$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
 				$post     = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
-				// Like the binary DELETE, only the row holding exactly the expected bytes, of a post still in the given status, changes.
-				if ( null === $post || $post->post_status !== stripslashes( $matches[5] ) || ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) ) {
+				// Like the binary DELETE, only the row holding exactly the expected bytes, of a post row still holding the given bytes, changes.
+				if ( null === $post || ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) ) {
 					return 0;
+				}
+				preg_match_all( "/{$column}/i", $matches[5], $columns, PREG_SET_ORDER );
+				foreach ( $columns as [ , $name, $expected ] ) {
+					if ( ! property_exists( $post, $name ) || (string) $post->$name !== stripslashes( $expected ) ) {
+						return 0;
+					}
 				}
 				$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[1] ) );
 				return 1;

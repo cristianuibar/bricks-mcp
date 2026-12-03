@@ -114,6 +114,9 @@ final class Content implements Module {
 
 	private const BRICKS_IMAGE_SETTING = 'sharingImage';
 
+	// The wp_posts columns besides ID, matched before a page template reset writes over the template it checked against them.
+	private const POST_COLUMNS = [ 'post_author', 'post_date', 'post_date_gmt', 'post_content', 'post_title', 'post_excerpt', 'post_status', 'comment_status', 'ping_status', 'post_password', 'post_name', 'to_ping', 'pinged', 'post_modified', 'post_modified_gmt', 'post_content_filtered', 'post_parent', 'guid', 'menu_order', 'post_type', 'post_mime_type', 'comment_count' ];
+
 	private const SEO_PLUGIN_NAMES = [
 		'yoast'    => 'Yoast SEO',
 		'rankmath' => 'Rank Math',
@@ -1211,42 +1214,42 @@ final class Content implements Module {
 	}
 
 	/**
-	 * Update a post meta row only while it still holds the given value and the post the given status.
+	 * Update a post meta row only while it still holds the given value and the post is still stored as given.
 	 *
 	 * WordPress's update_metadata() matches a previous value with the column's collation, which would overwrite a save that
 	 * only changed letter case or trailing spaces, so the value is compared as bytes, as in delete_post_meta_if_unchanged().
 	 * Like update_metadata(), the new value is sanitized for the post type first, and an update_post_metadata filter that
-	 * returns a value stops the write. The post's status is matched in the same UPDATE, as a value checked against one status
-	 * may be valid for another that a newer save restored.
+	 * returns a value stops the write. Every column of the post row is matched as bytes in the same UPDATE, as a value
+	 * checked against the post may be valid for the post a newer save stored, such as one with another status or parent.
 	 *
-	 * @param int    $post_id  Post ID.
-	 * @param string $meta_key Meta key.
-	 * @param mixed  $value    Value read before the update.
-	 * @param mixed  $new      Value to store.
-	 * @param string $status   Post status the value was checked against.
-	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the status, or a filter or the database refused the UPDATE.
+	 * @param \WP_Post $post     Post as read when the value was checked.
+	 * @param string   $meta_key Meta key.
+	 * @param mixed    $value    Value read before the update.
+	 * @param mixed    $new      Value to store.
+	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the post, or a filter or the database refused the UPDATE.
 	 */
-	private function update_post_meta_if_unchanged( int $post_id, string $meta_key, mixed $value, mixed $new, string $status ): bool {
+	private function update_post_meta_if_unchanged( \WP_Post $post, string $meta_key, mixed $value, mixed $new ): bool {
 		global $wpdb;
 
-		$new = sanitize_meta( $meta_key, $new, 'post', get_object_subtype( 'post', $post_id ) );
+		$post_id = (int) $post->ID;
+		$new     = sanitize_meta( $meta_key, $new, 'post', get_object_subtype( 'post', $post_id ) );
 
 		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
 		if ( null !== apply_filters( 'update_post_metadata', null, $post_id, $meta_key, $new, $value ) ) {
 			return false;
 		}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_metadata() cannot match the value as bytes; the meta cache is cleared below.
-		$updated = $wpdb->query(
-			$wpdb->prepare(
-				"UPDATE {$wpdb->postmeta} AS pm INNER JOIN {$wpdb->posts} AS p ON p.ID = pm.post_id SET pm.meta_value = %s WHERE pm.post_id = %d AND pm.meta_key = %s AND CAST( CONVERT( pm.meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY ) AND p.post_status = %s",
-				maybe_serialize( $new ),
-				$post_id,
-				$meta_key,
-				maybe_serialize( $value ),
-				$status
-			)
-		);
+		$bytes = static fn( string $column ): string => "CAST( CONVERT( {$column} USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )";
+		$where = [ 'pm.post_id = %d', 'pm.meta_key = %s', $bytes( 'pm.meta_value' ) ];
+		$args  = [ maybe_serialize( $new ), $post_id, $meta_key, maybe_serialize( $value ) ];
+
+		foreach ( self::POST_COLUMNS as $column ) {
+			$where[] = $bytes( "p.{$column}" );
+			$args[]  = (string) $post->$column;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- update_metadata() cannot match the value as bytes; the columns are the fixed POST_COLUMNS and every value is a placeholder; the meta cache is cleared below.
+		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} AS pm INNER JOIN {$wpdb->posts} AS p ON p.ID = pm.post_id SET pm.meta_value = %s WHERE " . implode( ' AND ', $where ), ...$args ) );
 		wp_cache_delete( $post_id, 'post_meta' );
 		if ( $updated > 0 ) {
 			wp_cache_set_posts_last_changed();
@@ -1518,6 +1521,9 @@ final class Content implements Module {
 		}
 
 		$updated = wp_update_post( $update, true );
+
+		// Read the post as stored, since the template reset below matches the row the template is checked against.
+		wp_cache_delete( $post_id, 'posts' );
 		$current = get_post( $post_id );
 
 		// Another request may delete the post permanently meanwhile, which leaves no stored status to report.
@@ -1546,8 +1552,8 @@ final class Content implements Module {
 		$template = (string) get_page_template_slug( $current );
 		$reset    = ! $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
 
-		// Write only over the stale value of the post with the status it was checked for, so a newer save is kept.
-		if ( $reset && ! $this->update_post_meta_if_unchanged( $post_id, '_wp_page_template', $template, 'default', $stored ) ) {
+		// Write only over the stale value of the post as it was checked, so a newer save is kept.
+		if ( $reset && ! $this->update_post_meta_if_unchanged( $current, '_wp_page_template', $template, 'default' ) ) {
 			// Check the post as now stored, since the cached one keeps the status this request saved.
 			wp_cache_delete( $post_id, 'posts' );
 			$now = get_post( $post_id );
@@ -1566,7 +1572,7 @@ final class Content implements Module {
 				);
 			}
 
-			// Otherwise another request changed the template or the status meanwhile, so nothing was reset.
+			// Otherwise another request changed the template or the post meanwhile, so nothing was reset.
 			$reset = false;
 		}
 
