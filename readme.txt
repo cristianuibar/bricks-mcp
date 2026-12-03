@@ -3,7 +3,7 @@ Contributors: cristianuibar, optiwebopz
 Tags: ai, bricks builder, mcp, abilities api, seo
 Requires at least: 7.1
 Tested up to: 7.1
-Stable tag: 2.0.3
+Stable tag: 2.0.4
 Requires PHP: 8.2
 Requires Plugins: mcp-adapter
 License: GPL-2.0-or-later
@@ -110,6 +110,19 @@ No. Uninstalling removes only this plugin's options and transients. It does not 
 1. The settings page under Bricks > Bricks MCP Extensions.
 
 == Changelog ==
+
+= 2.0.4 =
+Final 2.0.x release. GitHub now marks this release as Latest. No settings change and no action is needed after updating from 2.0.x. If you are upgrading from 1.x, follow the 2.0.0 upgrade notice first.
+
+Fixes:
+* Rank Math: when Rank Math is the active SEO plugin but its setup is unfinished (neither connected nor skipped), `get-seo`, `update-seo` and `diagnose-page` add a `rank_math_setup_unfinished` warning. SEO meta is still saved, but Rank Math prints no head output until setup is completed or skipped.
+* diagnose-page: flags nameless and placeholder links, a foreign logo URL (including query or fragment suffixes), dangling same-page fragments, legacy fallback shortcodes (including names that start with a digit), a stale page template, and a query without objectType. It counts a referenced element's link.ariaLabel, link.title or ID as an accessible name, finds fragment targets in rich-text HTML and `_cssId` values, matches only a whole id, checks fragments that contain punctuation, and ignores array-valued id, aria-label and title attributes. Linked-image alt text is loaded in one query and only for images an aria-labelledby references. Fix hints name `url.ariaLabel` and `url.url`, prefix a `_cssId` with `#`, and the guide states the aria-labelledby prerequisite for the nameless-link fix.
+* set-post-status: reports the real outcome when a page template file is missing, a template reset is not saved, or the post is deleted during the update; looks up the template after the status change; and quotes the page template on one bounded line in errors. The stale page-template diagnostic states the real save outcome.
+* Unsplash import: a surviving legacy meta row is compared without casting, and a nameless credit next to an array-valued legacy URL can be completed.
+
+Development:
+* The debug-log access tests no longer leave a stranded lock or backup when a planting response is lost; each case uses a private folder and deletes only what it created.
+* AGENTS.md documents how to run the tests.
 
 = 2.0.3 =
 No settings change and no action is needed after updating.
@@ -297,6 +310,9 @@ Fixes:
 * Unsplash API integration for image search.
 
 == Upgrade Notice ==
+
+= 2.0.4 =
+Final 2.0.x release, now marked Latest. Adds a Rank Math unfinished-setup warning and fixes diagnose-page, set-post-status and Unsplash imports. No action needed if you are already on 2.0.x. From 1.x, follow the 2.0.0 upgrade notice.
 
 = 2.0.3 =
 Adds the build-section and restyle-page prompts, and fixes the CSS guard, SEO writes and Unsplash imports. No action needed.
