@@ -682,6 +682,15 @@ final class Content implements Module {
 			);
 		}
 
+		if ( 'rankmath' === $plugins[0] && ! $this->rank_math_prints_head() ) {
+			$warnings[] = $this->seo_warning(
+				'warning',
+				'rank_math_setup_unfinished',
+				__( 'Rank Math setup is unfinished, so Rank Math prints no SEO tags in the page head. The SEO meta is saved but will not render until the setup is completed or skipped in Rank Math.', 'bricks-mcp' ),
+				'Ask the site owner to open the Rank Math setup wizard in WordPress admin and either connect a Rank Math account or skip that step. bricks-mcp never changes Rank Math settings.'
+			);
+		}
+
 		$global = get_option( 'bricks_global_settings', [] );
 		$global = is_array( $global ) ? $global : [];
 		$page   = $this->bricks_page_settings( $post_id );
@@ -751,6 +760,25 @@ final class Content implements Module {
 		}
 
 		return $warnings;
+	}
+
+	/**
+	 * Whether Rank Math loads its head output: its registration was skipped or connected (Rank Math's is_invalid_registration()).
+	 *
+	 * @return bool
+	 */
+	private function rank_math_prints_head(): bool {
+		if ( defined( 'RANK_MATH_REGISTRATION_SKIP' ) && constant( 'RANK_MATH_REGISTRATION_SKIP' ) ) {
+			return true;
+		}
+
+		if ( (bool) get_option( 'rank_math_registration_skip' ) ) {
+			return true;
+		}
+
+		$connect = get_option( 'rank_math_connect_data' );
+
+		return is_array( $connect ) && ! empty( $connect['connected'] ) && ! empty( $connect['api_key'] );
 	}
 
 	/**

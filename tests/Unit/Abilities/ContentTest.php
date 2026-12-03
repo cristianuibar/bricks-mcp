@@ -993,6 +993,7 @@ final class ContentTest extends TestCase {
 	 */
 	public function test_bricks_disable_filters_do_not_hide_stale_bricks_robots(): void {
 		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_option( 'rank_math_registration_skip', true );
 		// Run registered filters from the global apply_filters(), as WordPress would, so qualified and unqualified calls both see them.
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		// Like `! is_page( 42 )`: true outside the page request, false on the published page.
@@ -1034,6 +1035,76 @@ final class ContentTest extends TestCase {
 		$this->assertSame( [ 'yoast', 'slimseo' ], $read['audit']['activeSeoPlugins'] );
 		$this->assertSame( [ 'multiple_seo_plugins' ], array_column( $read['audit']['warnings'], 'type' ) );
 		$this->assertSame( 'More than one SEO plugin is active (Yoast SEO, Slim SEO). bricks-mcp reads and writes Yoast SEO only; the others may print their own tags.', $read['audit']['warnings'][0]['message'] );
+	}
+
+	/**
+	 * Rank Math prints no head output until its registration is connected or skipped, so saved meta is reported as not live.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_unfinished_rank_math_setup_is_reported(): void {
+		eval( 'final class RankMath {}' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_option(
+			'bricks_global_settings',
+			[
+				'disableSeo'       => true,
+				'disableOpenGraph' => true,
+			]
+		);
+
+		$read  = $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] );
+		$write = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => 'Roofing in Cluj' ],
+			]
+		);
+
+		$this->assertSame( [ 'rank_math_setup_unfinished' ], array_column( $read['audit']['warnings'], 'type' ) );
+		$this->assertStringContainsString( 'saved but will not render', $read['audit']['warnings'][0]['message'] );
+		$this->assertSame( 'Roofing in Cluj', get_post_meta( self::POST_ID, 'rank_math_title', true ) );
+		$this->assertSame( $read['audit']['warnings'], $write['warnings'] );
+
+		update_option( 'rank_math_connect_data', [ 'connected' => true ] );
+		$this->assertSame( [ 'rank_math_setup_unfinished' ], array_column( $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'], 'type' ) );
+
+		update_option(
+			'rank_math_connect_data',
+			[
+				'connected' => true,
+				'api_key'   => 'encrypted-key',
+			]
+		);
+		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
+
+		update_option( 'rank_math_connect_data', false );
+		update_option( 'rank_math_registration_skip', '1' );
+		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
+	}
+
+	/**
+	 * Another SEO plugin is not gated by Rank Math's setup, even with Rank Math's setup options missing.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_rank_math_setup_is_not_reported_for_another_seo_plugin(): void {
+		eval( self::YOAST_FAKE ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_option(
+			'bricks_global_settings',
+			[
+				'disableSeo'       => true,
+				'disableOpenGraph' => true,
+			]
+		);
+
+		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
 	}
 
 	/**
