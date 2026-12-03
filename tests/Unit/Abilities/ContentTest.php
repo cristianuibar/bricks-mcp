@@ -1037,6 +1037,64 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * Rank Math prints no head output while its registration is invalid, so saved meta is reported as not live.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_unfinished_rank_math_setup_is_reported(): void {
+		eval( 'final class RankMath {} function rank_math(): object { return (object) [ "registration" => (object) [ "invalid" => $GLOBALS["_bricks_mcp_test_rank_math_invalid"] ] ]; }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin in this separate test process only.
+		$GLOBALS['_bricks_mcp_test_rank_math_invalid'] = true;
+		update_option(
+			'bricks_global_settings',
+			[
+				'disableSeo'       => true,
+				'disableOpenGraph' => true,
+			]
+		);
+
+		$read  = $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] );
+		$write = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'title' => 'Roofing in Cluj' ],
+			]
+		);
+
+		$this->assertSame( [ 'rank_math_setup_unfinished' ], array_column( $read['audit']['warnings'], 'type' ) );
+		$this->assertStringContainsString( 'saved but will not render', $read['audit']['warnings'][0]['message'] );
+		$this->assertSame( 'Roofing in Cluj', get_post_meta( self::POST_ID, 'rank_math_title', true ) );
+		$this->assertSame( $read['audit']['warnings'], $write['warnings'] );
+
+		$GLOBALS['_bricks_mcp_test_rank_math_invalid'] = false;
+		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
+	}
+
+	/**
+	 * Another SEO plugin is not gated by Rank Math's setup, even with Rank Math's setup options missing.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_rank_math_setup_is_not_reported_for_another_seo_plugin(): void {
+		eval( self::YOAST_FAKE ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_option(
+			'bricks_global_settings',
+			[
+				'disableSeo'       => true,
+				'disableOpenGraph' => true,
+			]
+		);
+
+		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
+	}
+
+	/**
 	 * Publishing needs the post type's publish capability; drafting does not.
 	 *
 	 * @return void
