@@ -588,8 +588,56 @@ final class QualityTest extends TestCase {
 		$this->assertStringContainsString( 'bricks/update-element for img001, remove the aria-labelledby entry from _attributes and set url.ariaLabel', $fixes['img001'] );
 		$this->assertStringContainsString( 'Send the complete current _attributes and url.', $fixes['img001'] );
 		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
-		$this->assertStringContainsString( 'points to text HTML that could not be checked', $texts['icon16'] );
+		$this->assertStringContainsString( 'points to an image alt from dynamic data or text HTML that could not be checked', $texts['icon16'] );
 		$this->assertStringContainsString( 'points only to elements without text', $texts['icon13'] );
+	}
+
+	/**
+	 * A caption holding only a dynamic featured image counted its unknown alt as a name and cleared the icon warning (#705).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_a_dynamic_image_without_alt_text_is_not_a_confirmed_name(): void {
+		$labelled = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type'      => 'external',
+					'url'       => '/contul-meu/',
+					'ariaLabel' => 'My account',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$featured = $this->element( 'cap001', 'div', [ '_cssId' => 'featured-caption' ] );
+		$alt      = $this->element( 'cap002', 'div', [ '_cssId' => 'alt-caption' ] );
+
+		$featured['children'] = [ 'img001' ];
+		$alt['children']      = [ 'img002' ];
+		$this->fake_elements(
+			[
+				$featured,
+				$this->element( 'img001', 'image', [ 'image' => [ 'useDynamicData' => '{featured_image}' ] ] ),
+				$alt,
+				$this->element(
+					'img002',
+					'image',
+					[
+						'image'   => [ 'useDynamicData' => '{featured_image}' ],
+						'altText' => 'Contul meu',
+					]
+				),
+				$labelled( 'icon01', 'featured-caption' ),
+				$labelled( 'icon02', 'alt-caption' ),
+			]
+		);
+
+		$report = $this->diagnose();
+		$texts  = array_column( $report['issues'], 'message', 'elementId' );
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'points to an image alt from dynamic data or text HTML that could not be checked', $texts['icon01'] );
 	}
 
 	/**

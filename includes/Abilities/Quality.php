@@ -1081,7 +1081,7 @@ final class Quality implements Module {
 
 		if ( [] !== $targets ) {
 			$message = in_array( null, $targets, true )
-				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
+				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
 				: 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.';
 
 			// An image keeps its link settings in url, see link_of().
@@ -1266,7 +1266,7 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked.
+	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked or an image alt comes from dynamic data.
 	 *
 	 * Only ids an aria-labelledby on the page references are checked, so an image no label points to reads no attachment meta; other ids hold null.
 	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
@@ -1511,7 +1511,7 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether an element or one of its descendants that is not hidden renders text an aria-labelledby can use; null when text HTML could not be checked.
+	 * Whether an element or one of its descendants that is not hidden renders text an aria-labelledby can use; null when text HTML could not be checked or an image alt comes from dynamic data.
 	 *
 	 * @param array<string, mixed>                $element Element row.
 	 * @param array<string, array<string, mixed>> $by_id   Elements by ID.
@@ -1531,9 +1531,12 @@ final class Quality implements Module {
 
 		$settings = $this->settings_of( $element );
 		$type     = is_string( $element['name'] ?? null ) ? $element['name'] : '';
+		$alt      = 'image' === $type ? $this->image_alt( $settings ) : '';
 		// A logo prints logoText as its image alt, or as its text without an image.
-		$own_name = ( 'image' === $type && '' !== $this->image_alt( $settings ) ) || ( 'logo' === $type && is_string( $settings['logoText'] ?? null ) && '' !== $this->trim_space( $settings['logoText'] ) );
+		$own_name = ( null !== $alt && '' !== $alt ) || ( 'logo' === $type && is_string( $settings['logoText'] ?? null ) && '' !== $this->trim_space( $settings['logoText'] ) );
 		$result   = $own_name || $this->has_link_name( $settings, $this->link_of( $type, $settings ) ?? [], [] ) ? true : $this->text_named( $settings['text'] ?? null );
+		// An image alt from dynamic data is known only when the page renders, so it leaves the name unknown.
+		$result = false === $result && null === $alt ? null : $result;
 
 		foreach ( (array) ( $element['children'] ?? [] ) as $child ) {
 			if ( true === $result ) {
