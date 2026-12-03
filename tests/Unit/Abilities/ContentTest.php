@@ -1191,7 +1191,8 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * The theme's templates are looked up for the post with its new status, as wp_insert_post() checks them after saving the row.
+	 * The theme's templates are looked up for the post with its new status, as wp_insert_post() checks them after saving the row,
+	 * also when the theme reads that status by post ID.
 	 *
 	 * @return void
 	 */
@@ -1200,7 +1201,7 @@ final class ContentTest extends TestCase {
 		add_filter(
 			'theme_page_templates',
 			static function ( array $templates, $theme, $post ): array {
-				$file               = $post && 'publish' === $post->post_status ? 'publish-only.php' : 'draft-only.php';
+				$file               = $post && 'publish' === get_post( $post->ID )->post_status ? 'publish-only.php' : 'draft-only.php';
 				$templates[ $file ] = 'Status-only';
 				return $templates;
 			},
