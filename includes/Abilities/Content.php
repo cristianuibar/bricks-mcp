@@ -1215,7 +1215,8 @@ final class Content implements Module {
 	 *
 	 * WordPress's update_metadata() matches a previous value with the column's collation, which would overwrite a save that
 	 * only changed letter case or trailing spaces, so the value is compared as bytes, as in delete_post_meta_if_unchanged().
-	 * Like update_metadata(), an update_post_metadata filter that returns a value stops the write.
+	 * Like update_metadata(), the new value is sanitized for the post type first, and an update_post_metadata filter that
+	 * returns a value stops the write.
 	 *
 	 * @param int    $post_id  Post ID.
 	 * @param string $meta_key Meta key.
@@ -1225,6 +1226,8 @@ final class Content implements Module {
 	 */
 	private function update_post_meta_if_unchanged( int $post_id, string $meta_key, mixed $value, mixed $new ): bool {
 		global $wpdb;
+
+		$new = sanitize_meta( $meta_key, $new, 'post', get_object_subtype( 'post', $post_id ) );
 
 		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
 		if ( null !== apply_filters( 'update_post_metadata', null, $post_id, $meta_key, $new, $value ) ) {

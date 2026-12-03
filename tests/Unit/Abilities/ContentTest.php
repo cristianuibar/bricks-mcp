@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'] );
 	}
 
 	/**
@@ -1500,6 +1500,41 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
 		$this->assertSame( 'publish', get_post( self::POST_ID )->post_status );
 		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * The reset value passes the page sanitizer before the update_post_metadata filter sees it, and the sanitized value is stored.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_sanitizes_the_page_template_reset_for_the_post_type(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_post_meta__wp_page_template_for_page', static fn( $value ) => 'default' === $value ? 'landing.php' : $value );
+		$seen = [];
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key, $meta_value ) use ( &$seen ) {
+				$seen[] = $meta_value;
+				return $check;
+			},
+			10,
+			4
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'page-default.php', $result['pageTemplateReset'] );
+		$this->assertSame( [ 'landing.php' ], $seen );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
 	}
 
 	/**
