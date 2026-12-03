@@ -10,8 +10,10 @@ declare(strict_types=1);
 
 namespace BricksMCP\Tests\Unit\Abilities;
 
+use BricksMCP\Abilities\Builder;
 use BricksMCP\Abilities\Guide;
 use BricksMCP\Abilities\Quality;
+use BricksMCP\Tests\Support\BuilderDatabase;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -698,6 +700,67 @@ final class QualityTest extends TestCase {
 		);
 
 		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * A content icon whose aria-labelledby points to a named heading in the active header was reported without a name, and one
+	 * pointing to an empty caption in the active footer passed on its ariaLabel (#700).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_resolves_ids_in_the_active_header_and_footer(): void {
+		$icon     = fn( string $id, string $ref, array $link = [] ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => $link + [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$elements = [
+			51 => [ $this->element( 'hdr001', 'heading', [ '_cssId' => 'site-title', 'text' => 'Acme' ] ) ],
+			7  => [
+				$icon( 'icon01', 'site-title' ),
+				$icon( 'icon02', 'footer-caption', [ 'ariaLabel' => 'My account' ] ),
+				$icon( 'icon03', 'missing-caption' ),
+				$this->element(
+					'btn001',
+					'button',
+					[
+						'text' => 'Contact',
+						'link' => [ 'url' => '#contact' ],
+					]
+				),
+			],
+			52 => [
+				$this->element( 'ftr001', 'text-basic', [ '_cssId' => 'footer-caption', 'text' => '' ] ),
+				$this->element( 'ftr002', 'div', [ '_cssId' => 'contact' ] ),
+			],
+		];
+		wp_register_ability( 'bricks/get-page-elements', [ 'execute_callback' => static fn( array $input ): array => [ 'elements' => $elements[ $input['postId'] ] ] ] );
+
+		foreach ( ( new Builder( BuilderDatabase::class ) )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+
+		$saved                         = [ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ];
+		BuilderDatabase::$resolved     = [
+			'header' => 51,
+			'footer' => 52,
+		];
+		BuilderDatabase::$template_ids = [];
+		BuilderDatabase::$matches      = [];
+
+		try {
+			$report = $this->diagnose();
+		} finally {
+			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ] = $saved;
+		}
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02', 'icon03' ] ], $this->ids_by_type( $report ) );
 	}
 
 	/**
