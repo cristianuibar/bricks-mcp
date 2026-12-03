@@ -1486,7 +1486,9 @@ final class Quality implements Module {
 
 		$settings = $this->settings_of( $element );
 		$type     = is_string( $element['name'] ?? null ) ? $element['name'] : '';
-		$result   = ( 'image' === $type && '' !== $this->image_alt( $settings ) ) || $this->has_link_name( $settings, $this->link_of( $type, $settings ) ?? [], [] ) ? true : $this->text_named( $settings['text'] ?? null );
+		// A logo prints logoText as its image alt, or as its text without an image.
+		$own_name = ( 'image' === $type && '' !== $this->image_alt( $settings ) ) || ( 'logo' === $type && is_string( $settings['logoText'] ?? null ) && '' !== $this->trim_space( $settings['logoText'] ) );
+		$result   = $own_name || $this->has_link_name( $settings, $this->link_of( $type, $settings ) ?? [], [] ) ? true : $this->text_named( $settings['text'] ?? null );
 
 		foreach ( (array) ( $element['children'] ?? [] ) as $child ) {
 			if ( true === $result ) {

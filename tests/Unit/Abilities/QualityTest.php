@@ -629,6 +629,47 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * An icon whose aria-labelledby points to a button named by link.ariaLabel, or to a logo named by logoText, was reported without a name (#693).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_a_link_named_by_aria_label_or_a_logo_text_names_the_link(): void {
+		$icon = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$this->fake_elements(
+			[
+				$this->element(
+					'btn001',
+					'button',
+					[
+						'link' => [
+							'type'      => 'external',
+							'url'       => '/contul-meu/',
+							'ariaLabel' => 'My account',
+						],
+					]
+				),
+				$this->element( 'logo01', 'logo', [ 'logoText' => 'Shop Example' ] ),
+				$this->element( 'logo02', 'logo', [ 'logoText' => ' ' ] ),
+				$icon( 'icon01', 'brxe-btn001' ),
+				$icon( 'icon02', 'brxe-logo01' ),
+				$icon( 'icon03', 'brxe-logo02' ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * Buttons whose link.url is "#" were reported clean (#656).
 	 *
 	 * @return void
