@@ -202,6 +202,10 @@ if ( ! function_exists( 'wp_cache_set' ) ) {
 	function wp_cache_set( int|string $key, mixed $data, string $group = '', int $expire = 0 ): bool {
 		unset( $expire );
 		$GLOBALS['_bricks_mcp_test_cache'][ $group . ':' . $key ] = $data;
+		// WordPress caches a post's meta in the post_meta group as key => stored values; get_post_meta() models it as key => value.
+		if ( 'post_meta' === $group && is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ) {
+			$GLOBALS['_bricks_mcp_test_post_meta_cache'][ (int) $key ] = array_map( static fn( array $values ): mixed => maybe_unserialize( $values[0] ), $data );
+		}
 		return true;
 	}
 }

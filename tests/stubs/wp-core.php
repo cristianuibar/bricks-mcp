@@ -18,7 +18,11 @@
  * @return void
  */
 function bricks_mcp_test_reset(): void {
-	$GLOBALS['_bricks_mcp_test_options']            = [];
+	// Every site stores its active theme in these options.
+	$GLOBALS['_bricks_mcp_test_options']            = [
+		'stylesheet' => 'bricks',
+		'template'   => 'bricks',
+	];
 	$GLOBALS['_bricks_mcp_test_settings']           = [];
 	$GLOBALS['_bricks_mcp_test_transients']         = [];
 	$GLOBALS['_bricks_mcp_test_cache']              = [];
@@ -429,7 +433,8 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
 			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
 			$column = "{$utf8( 'p\\.(\\w+)' )}\\s*=\\s*{$utf8( $quoted )}";
-			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+AS\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}((?:\\s+AND\\s+{$column})*)\\s+AND\\s+\\(\\s*SELECT\\s+fingerprint\\s+FROM\\s+\\(\\s*SELECT\\s+.+?\\s+AS\\s+fingerprint\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(?<meta_post>\\d+)\\s*\\)\\s+AS\\s+meta\\s*\\)\\s*=\\s*'(?<meta>(?:[^'\\\\]|\\\\.)*)'\\s*$/i", $query, $matches ) ) {
+			$option = "{$utf8( '\\(\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:' . preg_quote( $this->options, '/' ) . ')\\s+WHERE\\s+option_name\\s*=\\s*\'(\\w+)\'\\s*\\)' )}\\s*=\\s*{$utf8( $quoted )}";
+			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+AS\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}((?:\\s+AND\\s+{$column})*)\\s+AND\\s+\\(\\s*SELECT\\s+fingerprint\\s+FROM\\s+\\(\\s*SELECT\\s+.+?\\s+AS\\s+fingerprint\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(?<meta_post>\\d+)\\s*\\)\\s+AS\\s+meta\\s*\\)\\s*=\\s*'(?<meta>(?:[^'\\\\]|\\\\.)*)'(?<options>(?:\\s+AND\\s+{$option})*)\\s*$/i", $query, $matches ) ) {
 				$post_id  = (int) $matches[2];
 				$meta_key = stripslashes( $matches[3] );
 				$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
@@ -437,6 +442,13 @@ if ( ! class_exists( 'wpdb' ) ) {
 				// Like the binary DELETE, only the row holding exactly the expected bytes, of a post row still holding the given bytes, changes.
 				if ( null === $post || ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) || $this->meta_fingerprint( (int) $matches['meta_post'] ) !== stripslashes( $matches['meta'] ) ) {
 					return 0;
+				}
+				// Like MySQL, a missing option row is NULL and matches nothing.
+				preg_match_all( "/{$option}/i", $matches['options'], $options, PREG_SET_ORDER );
+				foreach ( $options as [ , $name, $expected ] ) {
+					if ( $this->stored_option_row( $name )?->option_value !== stripslashes( $expected ) ) {
+						return 0;
+					}
 				}
 				preg_match_all( "/{$column}/i", $matches[5], $columns, PREG_SET_ORDER );
 				foreach ( $columns as [ , $name, $expected ] ) {
@@ -463,17 +475,36 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
-		 * Read the meta fingerprint of a post; any other query fails the test.
+		 * Read every meta row of a post with its meta fingerprint and two option values, as one SELECT; any other query fails the test.
 		 *
-		 * @param string $query Prepared SELECT.
-		 * @return string
+		 * Like the LEFT JOIN from the one-row fingerprint, a post without meta still returns one row, with null meta columns.
+		 *
+		 * @param string|null $query  Prepared SELECT.
+		 * @param string      $output Row format; only objects are modelled.
+		 * @return array<int, object>
 		 */
-		public function get_var( string $query ): string {
-			$table = preg_quote( $this->postmeta, '/' );
-			if ( ! preg_match( "/^\\s*SELECT\\s+CONCAT\\(.+\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s*$/is", $query, $matches ) ) {
+		public function get_results( ?string $query = null, string $output = 'OBJECT' ): array {
+			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
+			$table  = preg_quote( $this->postmeta, '/' );
+			$option = '\\(\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:' . preg_quote( $this->options, '/' ) . ")\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s*\\)";
+			if ( ! preg_match( "/^\\s*SELECT\\s+m\\.meta_id\\s*,\\s*m\\.meta_key\\s*,\\s*m\\.meta_value\\s*,\\s*f\\.fingerprint\\s*,\\s*{$option}\\s+AS\\s+stylesheet\\s*,\\s*{$option}\\s+AS\\s+template\\s+FROM\\s+\\(\\s*SELECT\\s+CONCAT\\(.+\\s+AS\\s+fingerprint\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s*\\)\\s+AS\\s+f\\s+LEFT\\s+JOIN\\s+(?-i:{$table})\\s+AS\\s+m\\s+ON\\s+m\\.post_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+m\\.meta_id\\s*$/is", (string) $query, $matches ) ) {
 				throw new LogicException( "Unsupported query: {$query}" );
 			}
-			return $this->meta_fingerprint( (int) $matches[1] );
+			unset( $output );
+			$shared = [
+				'fingerprint' => $this->meta_fingerprint( (int) $matches[3] ),
+				'stylesheet'  => $this->stored_option_row( stripslashes( $matches[1] ) )?->option_value,
+				'template'    => $this->stored_option_row( stripslashes( $matches[2] ) )?->option_value,
+			];
+			$rows   = [];
+			foreach ( array_values( array_keys( $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[4] ] ?? [] ) ) as $index => $key ) {
+				$rows[] = (object) ( [
+					'meta_id'    => (string) ( $index + 1 ),
+					'meta_key'   => (string) $key,
+					'meta_value' => (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[4] ][ $key ] ),
+				] + $shared );
+			}
+			return $rows ?: [ (object) ( [ 'meta_id' => null, 'meta_key' => null, 'meta_value' => null ] + $shared ) ];
 		}
 
 		/**

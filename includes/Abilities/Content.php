@@ -1226,13 +1226,13 @@ final class Content implements Module {
 	 * checked against the post may be valid for the post a newer save stored, such as one with another status or parent.
 	 *
 	 * @param \WP_Post $post      Post as read when the value was checked.
-	 * @param string   $meta      post_meta_fingerprint() of the post, read before the value was checked.
+	 * @param string[] $snapshot  post_meta_snapshot() of the post the value was checked against.
 	 * @param string   $meta_key  Meta key.
 	 * @param mixed    $value     Value read before the update.
 	 * @param mixed    $new_value Value to store.
-	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the post or its meta, or a filter or the database refused the UPDATE.
+	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the post, its meta or the active theme, or a filter or the database refused the UPDATE.
 	 */
-	private function update_post_meta_if_unchanged( \WP_Post $post, string $meta, string $meta_key, mixed $value, mixed $new_value ): bool {
+	private function update_post_meta_if_unchanged( \WP_Post $post, array $snapshot, string $meta_key, mixed $value, mixed $new_value ): bool {
 		global $wpdb;
 
 		$post_id = (int) $post->ID;
@@ -1248,7 +1248,13 @@ final class Content implements Module {
 
 		$where[] = '( SELECT fingerprint FROM ( SELECT ' . self::META_FINGERPRINT . " AS fingerprint FROM {$wpdb->postmeta} WHERE post_id = %d ) AS meta ) = %s";
 		$args[]  = $post_id;
-		$args[]  = $meta;
+		$args[]  = $snapshot['fingerprint'];
+
+		foreach ( [ 'stylesheet', 'template' ] as $option ) {
+			$where[] = $bytes( "( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s )" );
+			$args[]  = $option;
+			$args[]  = $snapshot[ $option ];
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- update_metadata() cannot match the value as bytes; the columns are the fixed POST_COLUMNS and every value is a placeholder; the meta cache is cleared below.
 		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} AS pm INNER JOIN {$wpdb->posts} AS p ON p.ID = pm.post_id SET pm.meta_value = %s WHERE " . implode( ' AND ', $where ), ...$args ) );
@@ -1261,16 +1267,37 @@ final class Content implements Module {
 	}
 
 	/**
-	 * Fingerprint of every meta row of a post, as bytes.
+	 * Read every meta row of a post, their fingerprint and the stored active theme, and load the rows into the post's meta cache.
+	 *
+	 * One SELECT reads them all, so they come from one snapshot, and a check that reads the post's meta afterwards judges the
+	 * very rows the fingerprint covers, not rows another request changed and changed back in between.
 	 *
 	 * @param int $post_id Post ID.
-	 * @return string
+	 * @return array{fingerprint: string, stylesheet: string, template: string}
 	 */
-	private function post_meta_fingerprint( int $post_id ): string {
+	private function post_meta_snapshot( int $post_id ): array {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- the meta cache cannot fingerprint the stored rows; the expression is the fixed META_FINGERPRINT.
-		return (string) $wpdb->get_var( $wpdb->prepare( 'SELECT ' . self::META_FINGERPRINT . " FROM {$wpdb->postmeta} WHERE post_id = %d", $post_id ) );
+		$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT m.meta_id, m.meta_key, m.meta_value, f.fingerprint, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS stylesheet, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS template FROM ( SELECT " . self::META_FINGERPRINT . " AS fingerprint FROM {$wpdb->postmeta} WHERE post_id = %d ) AS f LEFT JOIN {$wpdb->postmeta} AS m ON m.post_id = %d ORDER BY m.meta_id", 'stylesheet', 'template', $post_id, $post_id ) );
+		$meta = [];
+
+		// Cached as update_meta_cache() does, so get_post_meta() reads these rows.
+		foreach ( $rows as $row ) {
+			if ( null !== $row->meta_id ) {
+				$meta[ $row->meta_key ][] = $row->meta_value;
+			}
+		}
+
+		if ( array() !== $rows ) {
+			wp_cache_set( $post_id, $meta, 'post_meta' );
+		}
+
+		return [
+			'fingerprint' => (string) ( $rows[0]->fingerprint ?? '' ),
+			'stylesheet'  => (string) ( $rows[0]->stylesheet ?? '' ),
+			'template'    => (string) ( $rows[0]->template ?? '' ),
+		];
 	}
 
 	/**
@@ -1568,10 +1595,9 @@ final class Content implements Module {
 
 		// A theme may offer a template only for some statuses, so look it up for the saved post and reset one it lacks to default, as the editor does.
 		while ( ! $revision ) {
-			$meta = $this->post_meta_fingerprint( $post_id );
 			wp_cache_delete( $post_id, 'posts' );
-			wp_cache_delete( $post_id, 'post_meta' );
-			$now = get_post( $post_id );
+			$snapshot = $this->post_meta_snapshot( $post_id );
+			$now      = get_post( $post_id );
 
 			if ( null === $now ) {
 				return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
@@ -1580,7 +1606,14 @@ final class Content implements Module {
 			$stored   = $now->post_status;
 			$template = (string) get_page_template_slug( $now );
 
-			if ( '' === $template || ( null !== $candidate && $candidate !== $template ) || isset( wp_get_theme()->get_page_templates( $now )[ $template ] ) ) {
+			// A theme switched after this request loaded its theme cannot be checked here, so the template is left to it.
+			$switched = (string) get_option( 'stylesheet' ) !== $snapshot['stylesheet'] || (string) get_option( 'template' ) !== $snapshot['template'];
+			$keep     = $switched || '' === $template || ( null !== $candidate && $candidate !== $template ) || isset( wp_get_theme()->get_page_templates( $now )[ $template ] );
+
+			// The snapshot served the check; drop it, so a shared object cache does not keep it past a newer save.
+			wp_cache_delete( $post_id, 'post_meta' );
+
+			if ( $keep ) {
 				break;
 			}
 
@@ -1607,7 +1640,7 @@ final class Content implements Module {
 			}
 
 			// Write only over the stale value of the post as it was checked, so a newer save is kept.
-			if ( $this->update_post_meta_if_unchanged( $now, $meta, '_wp_page_template', $template, $default ) ) {
+			if ( $this->update_post_meta_if_unchanged( $now, $snapshot, '_wp_page_template', $template, $default ) ) {
 				$reset = true;
 				break;
 			}

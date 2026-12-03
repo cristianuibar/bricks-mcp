@@ -1688,6 +1688,117 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * The template is checked against the meta rows the reset fingerprints, so meta that changes after that read and changes
+	 * back before the write cannot make the check judge other meta than the write requires.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_page_template_against_the_meta_it_fingerprints(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( $post && 20 === (int) get_post_meta( $post->ID, '_thumbnail_id', true ) ) {
+					$templates['hero.php'] = 'Hero';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		update_post_meta( self::POST_ID, '_thumbnail_id', '20' );
+		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$previous                                    = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb']                             = new class() extends \wpdb {
+			public function get_results( ?string $query = null, string $output = 'OBJECT' ): array {
+				$rows = parent::get_results( $query, $output );
+				$this->change_image( '21' );
+				return $rows;
+			}
+
+			public function query( string $query ): int|false {
+				// REST in another request sets image 21 after the meta read and restores image 20 before the reset write.
+				if ( str_contains( $query, '_wp_page_template' ) ) {
+					$this->change_image( '20' );
+				}
+				return parent::query( $query );
+			}
+
+			private function change_image( string $image ): void {
+				foreach ( $GLOBALS['_bricks_mcp_test_post_meta'] as $post_id => $meta ) {
+					if ( isset( $meta['_thumbnail_id'] ) ) {
+						$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ]['_thumbnail_id'] = $image;
+					}
+				}
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A template the request checked against the theme it loaded is kept when another request switches the stored theme meanwhile.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_when_the_theme_is_switched_meanwhile(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
+		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$previous                                    = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb']                             = new class() extends \wpdb {
+			private bool $switched = false;
+
+			public function query( string $query ): int|false {
+				// Another request switches to a child theme that provides landing.php, which a REST edit then selects again,
+				// just before this write; this request keeps the theme it loaded.
+				if ( str_contains( $query, '_wp_page_template' ) ) {
+					$this->switched = true;
+				}
+				return parent::query( $query );
+			}
+
+			protected function stored_option_row( string $option_name ): ?object {
+				return $this->switched && 'stylesheet' === $option_name ? (object) [ 'option_value' => 'bricks-child' ] : parent::stored_option_row( $option_name );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
 	 * A multiline template that could not be reset stays one escaped quote in the error, with the raw value in its data.
 	 *
 	 * @return void
