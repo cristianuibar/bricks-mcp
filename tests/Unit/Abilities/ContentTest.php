@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'] );
 	}
 
 	/**
@@ -1470,6 +1470,36 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'publish', $result['status'] );
 		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
 		$this->assertSame( 'landing.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A template an update_post_metadata filter protects is not reset, and the stale template is reported as not reset.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_a_filter_protects(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'update_post_metadata',
+			static fn( $check, $object_id, $meta_key ) => '_wp_page_template' === $meta_key ? false : $check,
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'publish', get_post( self::POST_ID )->post_status );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
 	}
 
 	/**

@@ -171,6 +171,11 @@ if ( ! function_exists( 'update_metadata' ) ) {
 	function update_metadata( string $meta_type, int $object_id, string $meta_key, mixed $meta_value, mixed $prev_value = '' ): int|bool {
 		// WordPress unslashes meta values before storing them.
 		$meta_value = wp_unslash( $meta_value );
+		// Like WordPress, a filter that returns a value stops the write.
+		$check = apply_filters( "update_{$meta_type}_metadata", null, $object_id, $meta_key, $meta_value, $prev_value );
+		if ( null !== $check ) {
+			return (bool) $check;
+		}
 		$meta       = $GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ] ?? [];
 		// Like WordPress, a value unchanged from the one in the request's meta cache returns false without a query.
 		$cached = is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ? ( $GLOBALS['_bricks_mcp_test_post_meta_cache'][ $object_id ] ?? $meta ) : $meta;

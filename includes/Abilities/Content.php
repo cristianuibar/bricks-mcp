@@ -1215,15 +1215,21 @@ final class Content implements Module {
 	 *
 	 * WordPress's update_metadata() matches a previous value with the column's collation, which would overwrite a save that
 	 * only changed letter case or trailing spaces, so the value is compared as bytes, as in delete_post_meta_if_unchanged().
+	 * Like update_metadata(), an update_post_metadata filter that returns a value stops the write.
 	 *
 	 * @param int    $post_id  Post ID.
 	 * @param string $meta_key Meta key.
 	 * @param mixed  $value    Value read before the update.
 	 * @param mixed  $new      Value to store.
-	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or the database refused the UPDATE.
+	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it, or a filter or the database refused the UPDATE.
 	 */
 	private function update_post_meta_if_unchanged( int $post_id, string $meta_key, mixed $value, mixed $new ): bool {
 		global $wpdb;
+
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
+		if ( null !== apply_filters( 'update_post_metadata', null, $post_id, $meta_key, $new, $value ) ) {
+			return false;
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_metadata() cannot match the value as bytes; the meta cache is cleared below.
 		$updated = $wpdb->query(
