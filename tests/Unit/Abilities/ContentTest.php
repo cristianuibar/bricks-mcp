@@ -1279,6 +1279,27 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A post permanently deleted by another request before the update is reported as gone, with no stored status claimed.
+	 *
+	 * @return void
+	 */
+	public function test_post_deleted_before_the_update_is_reported_as_not_found(): void {
+		$GLOBALS['_bricks_mcp_test_wp_update_post_deleted'] = true;
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'bricks_mcp_post_not_found', $result->get_error_code() );
+		$this->assertSame( 'The post was permanently deleted while its status was being changed.', $result->get_error_message() );
+		$this->assertSame( [ 'status' => 404 ], $result->get_error_data() );
+	}
+
+	/**
 	 * A post locked by another user is not changed.
 	 *
 	 * @return void
