@@ -1223,6 +1223,41 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * wp_insert_post() ignores a failed template meta write, so a reset that did not land is reported as an error, not as done.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_reports_a_page_template_reset_that_was_not_saved(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
+				return '_wp_page_template' === $where['meta_key'] ? false : parent::update( $table, $data, $where, $format, $where_format );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'WordPress saved the status as "publish" but did not reset page template "page-default.php" to default, so later saves of this post fail with invalid_page_template. Ask an administrator to set the _wp_page_template meta to default.', $result->get_error_message() );
+		$this->assertSame( 'publish', $result->get_error_data()['postStatus'] );
+		$this->assertSame( 'page-default.php', $result->get_error_data()['pageTemplate'] );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
 	 * When WordPress fails after saving the row, the error reports the status it stored.
 	 *
 	 * @return void
