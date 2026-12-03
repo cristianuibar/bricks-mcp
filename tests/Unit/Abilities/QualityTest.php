@@ -464,6 +464,7 @@ final class QualityTest extends TestCase {
 
 	/**
 	 * An icon whose aria-labelledby points to an empty or missing element was reported clean (#664), also after following the ariaLabel fix.
+	 * A linked image in that state was told to set link.ariaLabel, a property on its link string (#689).
 	 *
 	 * @return void
 	 */
@@ -532,6 +533,16 @@ final class QualityTest extends TestCase {
 						'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'account-caption' ] ],
 					]
 				),
+				$this->element(
+					'img001',
+					'image',
+					[
+						'altText'     => 'Contul meu',
+						'link'        => 'url',
+						'url'         => [ 'url' => '/contul-meu/' ],
+						'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'account-caption' ] ],
+					]
+				),
 			]
 		);
 
@@ -539,8 +550,11 @@ final class QualityTest extends TestCase {
 		$fixes  = array_column( $report['issues'], 'fix', 'elementId' );
 		$texts  = array_column( $report['issues'], 'message', 'elementId' );
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'icon13', 'icon14', 'icon15', 'icon16', 'icon17', 'icon18', 'icon19', 'btn001' ] ], $this->ids_by_type( $report ) );
-		$this->assertStringContainsString( 'bricks/update-element for icon07, remove the aria-labelledby entry from _attributes', $fixes['icon07'] );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon06', 'icon07', 'icon09', 'icon11', 'icon13', 'icon14', 'icon15', 'icon16', 'icon17', 'icon18', 'icon19', 'btn001', 'img001' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'bricks/update-element for icon07, remove the aria-labelledby entry from _attributes and set link.ariaLabel', $fixes['icon07'] );
+		$this->assertStringContainsString( 'Send the complete current _attributes and link.', $fixes['icon07'] );
+		$this->assertStringContainsString( 'bricks/update-element for img001, remove the aria-labelledby entry from _attributes and set url.ariaLabel', $fixes['img001'] );
+		$this->assertStringContainsString( 'Send the complete current _attributes and url.', $fixes['img001'] );
 		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
 		$this->assertStringContainsString( 'points to text HTML that could not be checked', $texts['icon16'] );
 		$this->assertStringContainsString( 'points only to elements without text', $texts['icon13'] );
