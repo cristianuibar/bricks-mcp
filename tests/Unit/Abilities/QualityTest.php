@@ -733,6 +733,33 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A link whose aria-labelledby points to itself was reported without a name although link.ariaLabel names it (#704).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_the_link_itself_uses_its_own_aria_label(): void {
+		$icon = fn( string $id, array $link ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => $link + [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-' . $id ] ],
+			]
+		);
+		$this->fake_elements(
+			[
+				$icon( 'icon01', [ 'ariaLabel' => 'Account' ] ),
+				$icon( 'icon02', [] ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A content icon whose aria-labelledby points to a named heading in the active header was reported without a name, and one
 	 * pointing to an empty caption in the active footer passed on its ariaLabel (#700).
 	 *
