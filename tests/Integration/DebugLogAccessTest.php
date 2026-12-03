@@ -185,6 +185,30 @@ PHP;
 		}
 	}
 
+	public function test_lost_reply_to_making_the_private_tmp_removes_only_a_folder_this_case_made(): void {
+		$mine  = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$other = $this->make_private_tmp();
+		$bytes = 'other run ' . bin2hex( random_bytes( 8 ) );
+
+		try {
+			$this->place_earlier_target( $other, 'file', $bytes );
+			foreach ( [ $mine, $other ] as $dir ) {
+				$reported = null;
+				try {
+					$this->make_private_tmp( $dir, true );
+				} catch ( AssertionFailedError $failure ) {
+					$reported = $failure->getMessage();
+				}
+				$this->assertSame( 'The response was lost.', $reported );
+			}
+			$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $mine, true ) . ";\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The lost reply left the folder this case made.' );
+			$this->assertSame( $bytes, $this->read_earlier_target( $other ), 'The lost reply removed a folder another run made.' );
+			$this->assertSame( 'kept', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $other, true ) . ";\necho is_file( \$dir . '/owner' ) ? 'kept' : 'gone';" ), 'The lost reply removed the owner marker of another run.' );
+		} finally {
+			$this->remove_private_tmp( $other );
+		}
+	}
+
 	/**
 	 * A denied log that is a symlink to a served file under the web root fails the configured check at the file's URL.
 	 *
@@ -658,9 +682,20 @@ PHP;
 		}
 	}
 
-	private function make_private_tmp(): string {
-		$dir = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
-		$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, '$dir = ' . var_export( $dir, true ) . ";\nexit( @mkdir( \$dir, 0700 ) ? 'ready' : 'refused' );" ) ), "Could not create {$dir} on the tests site." );
+	private function make_private_tmp( string $dir = '', bool $lose_response = false ): string {
+		$dir   = '' === $dir ? '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) : $dir;
+		$path  = var_export( $dir, true );
+		$owner = var_export( bin2hex( random_bytes( 16 ) ), true );
+
+		try {
+			$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( ! @mkdir( \$dir, 0700 ) ) {\n\texit( 'refused' );\n}\nif ( false === file_put_contents( \$dir . '/owner', {$owner} ) ) {\n\t@unlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n\texit( 'refused' );\n}\nexit( 'ready' );", $lose_response ) ), "Could not create {$dir} on the tests site." );
+		} catch ( \Throwable $lost ) {
+			try {
+				$this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( {$owner} === @file_get_contents( \$dir . '/owner' ) ) {\n\tunlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n}" );
+			} finally {
+				throw $lost;
+			}
+		}
 
 		return $dir;
 	}
