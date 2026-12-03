@@ -148,9 +148,18 @@ PHP;
 
 	/**
 	 * A log under the web root that is a symlink to a file outside it is checked at its URL, not skipped.
+	 *
+	 * The file Apache creates at the target is in a private /tmp folder the case removes, so no run leaves it behind.
 	 */
 	public function test_visitor_cannot_read_debug_log_symlinked_outside_the_web_root(): void {
-		$this->assert_symlinked_outside_log_denied();
+		$before = $this->list_tmp_fixtures();
+		$dir    = $this->make_private_tmp();
+		try {
+			$this->assert_symlinked_outside_log_denied( $dir );
+		} finally {
+			$this->remove_private_tmp( $dir );
+		}
+		$this->assertSame( $before, $this->list_tmp_fixtures(), 'The check left its target in the tests site\'s /tmp.' );
 	}
 
 	public function test_regular_file_at_the_earlier_target_does_not_stop_the_symlink_check(): void {
@@ -733,6 +742,13 @@ PHP;
 		$this->run_on_server( self::SERVER, "\$dir = {$path};\nforeach ( glob( \$dir . '/*' ) ?: [] as \$entry ) {\n\tis_dir( \$entry ) && ! is_link( \$entry ) ? @rmdir( \$entry ) : @unlink( \$entry );\n}\n@rmdir( \$dir );" );
 	}
 
+	/**
+	 * The fixtures in the tests site's /tmp, sorted, so a run that leaves one changes the list.
+	 */
+	private function list_tmp_fixtures(): string {
+		return $this->run_on_server( self::SERVER, "\$entries = glob( '/tmp/bricks-mcp-access-test-*' ) ?: [];\nsort( \$entries );\necho implode( \"\\n\", \$entries );" );
+	}
+
 	private function run_symlink_check( string $dir ): void {
 		try {
 			$log = $this->assert_symlinked_outside_log_denied( $dir );
@@ -743,12 +759,12 @@ PHP;
 	}
 
 	/**
-	 * Links a log in the denied logs folder to a file in the tests site's own /tmp and runs the configured check on it.
+	 * Links a log in the denied logs folder to a file in a private /tmp folder of the tests site and runs the configured check on it.
 	 *
-	 *
+	 * @param string $dir The private folder, which the caller removes with the file Apache creates there.
 	 * @return string The log's URL path.
 	 */
-	private function assert_symlinked_outside_log_denied( string $dir = '/tmp' ): string {
+	private function assert_symlinked_outside_log_denied( string $dir ): string {
 		$name   = 'bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) . '.log';
 		$link   = dirname( __DIR__, 2 ) . '/logs/' . $name;
 		$target = "{$dir}/{$name}";
