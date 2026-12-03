@@ -807,6 +807,35 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A heading with id="faq " let a button to #faq pass, because the inline id was trimmed, while the browser matches the id with its spaces (#737).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_an_inline_id_only_after_trimming_is_still_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => '<h2 id="faq ">Questions</h2><h3 id=" plans">Plans</h3><h4 id="team">Team</h4>' ] ),
+				$this->element( 'rtx002', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<h2 id="deep ">Deep</h2><b id=\' deep-single\'></b><i id = deep-plain ></i>' ] ),
+				$this->element( 'btn060', 'button', $link( '#faq' ) ),
+				$this->element( 'btn061', 'button', $link( '#plans' ) ),
+				$this->element( 'btn062', 'button', $link( '#team' ) ),
+				$this->element( 'btn063', 'button', $link( '#deep' ) ),
+				$this->element( 'btn064', 'button', $link( '#deep-single' ) ),
+				$this->element( 'btn065', 'button', $link( '#deep-plain' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn060', 'btn061', 'btn063', 'btn064' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A button to #faq.v2 passed with no matching id because a fragment with punctuation was skipped (#676).
 	 *
 	 * @return void
