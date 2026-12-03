@@ -1481,7 +1481,8 @@ final class Quality implements Module {
 		}
 
 		$settings = $this->settings_of( $element );
-		$result   = ( 'image' === ( $element['name'] ?? null ) && '' !== $this->image_alt( $settings ) ) || $this->has_link_name( $settings, [], [] ) ? true : $this->text_named( $settings['text'] ?? null );
+		$type     = is_string( $element['name'] ?? null ) ? $element['name'] : '';
+		$result   = ( 'image' === $type && '' !== $this->image_alt( $settings ) ) || $this->has_link_name( $settings, $this->link_of( $type, $settings ) ?? [], [] ) ? true : $this->text_named( $settings['text'] ?? null );
 
 		foreach ( (array) ( $element['children'] ?? [] ) as $child ) {
 			if ( true === $result ) {
