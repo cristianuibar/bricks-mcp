@@ -797,6 +797,34 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A button to #faq:~:text=Billing warned on a page whose Billing heading has the id faq, as the text directive was read as part of the id (#740).
+	 *
+	 * @return void
+	 */
+	public function test_text_fragment_directive_is_not_part_of_the_id(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'hdg001', 'heading', [ 'text' => 'Billing', '_cssId' => 'faq' ] ),
+				$this->element( 'btn060', 'button', $link( '#faq:~:text=Billing' ) ),
+				$this->element( 'btn061', 'button', $link( '#:~:text=Billing' ) ),
+				$this->element( 'btn062', 'button', $link( '#gone:~:text=Billing' ) ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn062' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'links to "#gone", but no element on this page has the id "gone"', $report['issues'][0]['message'] );
+	}
+
+	/**
 	 * An id attribute with an array value was read as the text "Array", so a link to #Array passed (#677).
 	 *
 	 * @return void
