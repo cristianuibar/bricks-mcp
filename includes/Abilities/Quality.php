@@ -1502,8 +1502,8 @@ final class Quality implements Module {
 		$refs = [];
 
 		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
-			if ( is_array( $attribute ) && 'aria-labelledby' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) ) {
-				$refs = array_merge( $refs, preg_split( '/\s+/', trim( (string) ( $attribute['value'] ?? '' ) ), -1, PREG_SPLIT_NO_EMPTY ) );
+			if ( is_array( $attribute ) && 'aria-labelledby' === strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) && is_scalar( $attribute['value'] ?? null ) ) {
+				$refs = array_merge( $refs, preg_split( '/\s+/', trim( (string) $attribute['value'] ), -1, PREG_SPLIT_NO_EMPTY ) );
 			}
 		}
 
