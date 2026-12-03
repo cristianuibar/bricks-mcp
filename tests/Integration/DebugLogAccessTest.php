@@ -678,7 +678,7 @@ PHP;
 	 * Places the earlier target in a private /tmp folder of its own, runs the symlink check beside it, and removes the folder.
 	 *
 	 * @param string $dir                 The private folder, '' for a fresh name.
-	 * @param bool   $lose_setup_response Whether the reply to placing the target is lost, see run_on_server().
+	 * @param bool   $lose_setup_response Whether the reply to placing the target is lost.
 	 */
 	private function check_beside_earlier_target( string $kind, string $bytes = '', string $dir = '', bool $lose_setup_response = false ): void {
 		$dir = $this->make_private_tmp( $dir );
@@ -715,7 +715,11 @@ PHP;
 		$make = 'file' === $kind ? 'false !== file_put_contents( $path, ' . var_export( $bytes, true ) . ' )' : 'is_dir( $path ) || mkdir( $path )';
 		$code = "\$path = {$path};\nexit( {$make} ? 'ready' : 'refused' );";
 
-		$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, $code, $lose_response ) ) );
+		$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, $code ) ) );
+		if ( $lose_response ) {
+			$this->assertSame( 'file' === $kind ? $bytes : 'directory', $this->read_earlier_target( $dir ), 'The setup did not plant the earlier target.' );
+			$this->fail( 'The response was lost.' );
+		}
 	}
 
 	private function read_earlier_target( string $dir ): string {
