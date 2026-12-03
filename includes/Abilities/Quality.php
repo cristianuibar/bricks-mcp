@@ -45,8 +45,9 @@ final class Quality implements Module {
 	// A literal link fragment: the URL characters esc_url() keeps, without the "%" of an encoded fragment, the braces of dynamic data or quotes.
 	private const LITERAL_FRAGMENT_PATTERN = '/^[A-Za-z0-9_.~+?#=!&;,\/:@$|*()\[\]-]{1,64}\z/';
 
-	// An opening shortcode tag; an escaped [[tag]] is literal text and is skipped. Group 1 is the tag.
-	private const SHORTCODE_PATTERN = '/(?<!\[)\[([A-Za-z][A-Za-z0-9_-]{0,63})(?=[\s\]\/])/';
+	// An opening shortcode tag such as [3d-flip-book]; an escaped [[tag]] is literal text and a tag without a letter, such as
+	// the footnote [1], is skipped. Group 1 is the tag.
+	private const SHORTCODE_PATTERN = '/(?<!\[)\[(?=[A-Za-z0-9_-]{0,63}[A-Za-z])([A-Za-z0-9_-]{1,64})(?=[\s\]\/])/';
 
 	private const MAX_LISTED_SHORTCODES = 10;
 

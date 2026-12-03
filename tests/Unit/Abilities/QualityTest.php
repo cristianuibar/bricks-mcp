@@ -1182,7 +1182,7 @@ final class QualityTest extends TestCase {
 				'ID'           => 7,
 				'post_type'    => 'page',
 				'post_title'   => 'Home',
-				'post_content' => '[vc_row thb_full_width="true"][vc_column][rev_slider alias="home"][gallery ids="1"][[vc_raw_html]] Price [/vc_column][/vc_row][contact-form-7 id="3"/]',
+				'post_content' => '[vc_row thb_full_width="true"][vc_column][rev_slider alias="home"][3d-flip-book id="5"][gallery ids="1"][[vc_raw_html]] Price [/vc_column][/vc_row][contact-form-7 id="3"/]',
 				'post_excerpt' => '',
 			],
 			$meta + [ '_bricks_editor_mode' => 'bricks' ]
@@ -1198,7 +1198,7 @@ final class QualityTest extends TestCase {
 		$this->assertSame( 'warnings', $report['status'] );
 		$this->assertSame( [ 'legacy_fallback_shortcodes' => [ null ] ], $this->ids_by_type( $report ) );
 		$this->assertSame( 'warning', $report['issues'][0]['severity'] );
-		$this->assertStringContainsString( '[vc_row], [vc_column], [rev_slider], [contact-form-7]', $report['issues'][0]['message'] );
+		$this->assertStringContainsString( '[vc_row], [vc_column], [rev_slider], [3d-flip-book], [contact-form-7]', $report['issues'][0]['message'] );
 		$this->assertStringNotContainsString( 'gallery', $report['issues'][0]['message'] );
 		$this->assertStringNotContainsString( 'vc_raw_html', $report['issues'][0]['message'] );
 		$this->assertStringContainsString( 'excerpt', $report['issues'][0]['fix'] );
@@ -1214,6 +1214,7 @@ final class QualityTest extends TestCase {
 			'manual excerpt'            => [ [ 'post_excerpt' => 'Our studio.' ], [] ],
 			'WordPress editor mode'     => [ [], [ '_bricks_editor_mode' => 'wordpress' ] ],
 			'only registered shortcode' => [ [ 'post_content' => '<p>[gallery ids="1"] [[vc_row]]</p>' ], [] ],
+			'only footnote numbers'     => [ [ 'post_content' => '<p>Price [1] in [2026] and [12-3]</p>' ], [] ],
 		];
 	}
 
