@@ -1538,6 +1538,54 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A template that is valid again because another request returned the post to the status it was checked against is kept.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_valid_for_a_status_restored_meanwhile(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				$templates[ $post && 'publish' === $post->post_status ? 'publish-only.php' : 'draft-only.php' ] = 'Status-only';
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'draft-only.php' );
+		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$previous                                    = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb']                             = new class() extends \wpdb {
+			public function query( string $query ): int|false {
+				// A REST edit in another request returns the page to draft with draft-only.php just before this write.
+				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
+					$GLOBALS['_bricks_mcp_test_posts'][ (int) $matches[1] ]->post_status            = 'draft';
+					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_wp_page_template'] = 'draft-only.php';
+				}
+				return parent::query( $query );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'draft-only.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
 	 * A multiline template that could not be reset stays one escaped quote in the error, with the raw value in its data.
 	 *
 	 * @return void

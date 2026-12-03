@@ -1211,20 +1211,22 @@ final class Content implements Module {
 	}
 
 	/**
-	 * Update a post meta row only while it still holds the given value.
+	 * Update a post meta row only while it still holds the given value and the post the given status.
 	 *
 	 * WordPress's update_metadata() matches a previous value with the column's collation, which would overwrite a save that
 	 * only changed letter case or trailing spaces, so the value is compared as bytes, as in delete_post_meta_if_unchanged().
 	 * Like update_metadata(), the new value is sanitized for the post type first, and an update_post_metadata filter that
-	 * returns a value stops the write.
+	 * returns a value stops the write. The post's status is matched in the same UPDATE, as a value checked against one status
+	 * may be valid for another that a newer save restored.
 	 *
 	 * @param int    $post_id  Post ID.
 	 * @param string $meta_key Meta key.
 	 * @param mixed  $value    Value read before the update.
 	 * @param mixed  $new      Value to store.
-	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it, or a filter or the database refused the UPDATE.
+	 * @param string $status   Post status the value was checked against.
+	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the status, or a filter or the database refused the UPDATE.
 	 */
-	private function update_post_meta_if_unchanged( int $post_id, string $meta_key, mixed $value, mixed $new ): bool {
+	private function update_post_meta_if_unchanged( int $post_id, string $meta_key, mixed $value, mixed $new, string $status ): bool {
 		global $wpdb;
 
 		$new = sanitize_meta( $meta_key, $new, 'post', get_object_subtype( 'post', $post_id ) );
@@ -1237,11 +1239,12 @@ final class Content implements Module {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_metadata() cannot match the value as bytes; the meta cache is cleared below.
 		$updated = $wpdb->query(
 			$wpdb->prepare(
-				"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+				"UPDATE {$wpdb->postmeta} AS pm INNER JOIN {$wpdb->posts} AS p ON p.ID = pm.post_id SET pm.meta_value = %s WHERE pm.post_id = %d AND pm.meta_key = %s AND CAST( CONVERT( pm.meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY ) AND p.post_status = %s",
 				maybe_serialize( $new ),
 				$post_id,
 				$meta_key,
-				maybe_serialize( $value )
+				maybe_serialize( $value ),
+				$status
 			)
 		);
 		wp_cache_delete( $post_id, 'post_meta' );
@@ -1543,10 +1546,14 @@ final class Content implements Module {
 		$template = (string) get_page_template_slug( $current );
 		$reset    = ! $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
 
-		// Write only over the stale value, so a template another request saved meanwhile is kept.
-		if ( $reset && ! $this->update_post_meta_if_unchanged( $post_id, '_wp_page_template', $template, 'default' ) ) {
-			// The meta write can fail, so report a stale template still stored instead of a reset.
-			if ( get_page_template_slug( $post_id ) === $template ) {
+		// Write only over the stale value of the post with the status it was checked for, so a newer save is kept.
+		if ( $reset && ! $this->update_post_meta_if_unchanged( $post_id, '_wp_page_template', $template, 'default', $stored ) ) {
+			// Check the post as now stored, since the cached one keeps the status this request saved.
+			wp_cache_delete( $post_id, 'posts' );
+			$now = get_post( $post_id );
+
+			// The meta write can fail, so report a template still stored and still missing from the theme instead of a reset.
+			if ( null !== $now && get_page_template_slug( $now ) === $template && ! isset( wp_get_theme()->get_page_templates( $now )[ $template ] ) ) {
 				return new \WP_Error(
 					'bricks_mcp_page_template_reset_failed',
 					/* translators: 1: stored post status, 2: page template file, quoted */
@@ -1559,7 +1566,7 @@ final class Content implements Module {
 				);
 			}
 
-			// Otherwise another request changed the template meanwhile, so nothing was reset.
+			// Otherwise another request changed the template or the status meanwhile, so nothing was reset.
 			$reset = false;
 		}
 
