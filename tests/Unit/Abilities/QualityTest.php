@@ -736,6 +736,36 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * In text HTML that could not be parsed, id="faq-old" let a button to #faq pass, because any substring counted as the target (#736).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_inside_a_longer_id_in_unparsed_html_is_still_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<h2 id="faq-old">Old</h2><p class="pricing" data-id="plans"><a href="#team">Team</a></p><b id=\'deep-single\'></b><i ID = deep-plain></i><u id="q&amp;a"></u>' ] ),
+				$this->element( 'btn050', 'button', $link( '#faq' ) ),
+				$this->element( 'btn051', 'button', $link( '#pricing' ) ),
+				$this->element( 'btn052', 'button', $link( '#plans' ) ),
+				$this->element( 'btn053', 'button', $link( '#team' ) ),
+				$this->element( 'btn054', 'button', $link( '#deep-single' ) ),
+				$this->element( 'btn055', 'button', $link( '#deep-plain' ) ),
+				$this->element( 'btn056', 'button', $link( '#faq-old' ) ),
+				$this->element( 'btn057', 'button', $link( '#q&a' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn050', 'btn051', 'btn052', 'btn053' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A button to #faq.v2 passed with no matching id because a fragment with punctuation was skipped (#676).
 	 *
 	 * @return void
