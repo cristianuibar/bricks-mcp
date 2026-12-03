@@ -629,6 +629,37 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * An icon whose aria-labelledby points to a rich-text element named only by the alt text of an image in its HTML was reported without a name (#698).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_rich_text_named_by_a_descendant_image_alt_names_the_link(): void {
+		$icon = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$this->fake_elements(
+			[
+				$this->element( 'txt001', 'text', [ 'text' => '<p><img alt="My account" src="account.svg"></p>' ] ),
+				$this->element( 'txt002', 'text', [ 'text' => '<p><input type="image" alt="My account" src="account.svg"></p>' ] ),
+				$this->element( 'txt003', 'text', [ 'text' => '<p><input type="text" alt="My account"></p>' ] ),
+				$icon( 'icon01', 'brxe-txt001' ),
+				$icon( 'icon02', 'brxe-txt002' ),
+				$icon( 'icon03', 'brxe-txt003' ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * An icon whose aria-labelledby points to a button named by link.ariaLabel, or to a logo named by logoText, was reported without a name (#693).
 	 *
 	 * @return void
