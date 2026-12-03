@@ -1430,12 +1430,11 @@ final class Content implements Module {
 			return new \WP_Error( 'bricks_mcp_post_locked', __( 'Another user is editing this post right now.', 'bricks-mcp' ), [ 'status' => 409 ] );
 		}
 
-		// wp_insert_post() rejects a page template the theme lacks only after it has saved the row, so reset it to default first, as the editor does.
 		$template = (string) get_page_template_slug( $post );
-		$reset    = '' !== $template && ! isset( wp_get_theme()->get_page_templates( $post )[ $template ] );
+		$revision = false !== wp_is_post_revision( $post );
 
 		// WordPress writes a revision's template meta to its parent, so a reset there would change the parent's template.
-		if ( $reset && false !== wp_is_post_revision( $post ) ) {
+		if ( $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $post )[ $template ] ) ) {
 			return new \WP_Error(
 				'bricks_mcp_invalid_page_template',
 				/* translators: %s: page template file */
@@ -1444,8 +1443,9 @@ final class Content implements Module {
 			);
 		}
 
-		if ( $reset ) {
-			$update['page_template'] = 'default';
+		// wp_insert_post() rejects a page template the theme lacks only after it has saved the row, so skip its check and reset one below.
+		if ( ! $revision ) {
+			$update['page_template'] = '';
 		}
 
 		$updated = wp_update_post( $update, true );
@@ -1473,7 +1473,15 @@ final class Content implements Module {
 			);
 		}
 
-		// wp_insert_post() ignores a failed template meta write, so confirm the reset landed before reporting it.
+		// A theme may offer a template only for some statuses, so look it up for the saved post and reset one it lacks to default, as the editor does.
+		$template = (string) get_page_template_slug( $current );
+		$reset    = ! $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
+
+		if ( $reset ) {
+			update_post_meta( $post_id, '_wp_page_template', 'default' );
+		}
+
+		// The meta write can fail, so confirm the reset landed before reporting it.
 		if ( $reset && get_page_template_slug( $post_id ) === $template ) {
 			return new \WP_Error(
 				'bricks_mcp_page_template_reset_failed',

@@ -107,13 +107,15 @@ if ( ! class_exists( 'WP_Theme' ) ) {
 		/**
 		 * Page templates of the theme and its parent for a post type, file => name.
 		 *
+		 * Like WordPress, the theme_{$post_type}_templates filter gets the post, so a theme or plugin can offer a template only for some posts.
+		 *
 		 * @param WP_Post|null $post      Post; its type wins over $post_type.
 		 * @param string       $post_type Post type.
 		 * @return array<string, string>
 		 */
 		public function get_page_templates( $post = null, $post_type = 'page' ): array {
-			$type = $post ? get_post_type( $post ) : $post_type;
-			return $GLOBALS['_bricks_mcp_test_page_templates'][ $type ] ?? [];
+			$post_type = $post ? get_post_type( $post ) : $post_type;
+			return (array) apply_filters( "theme_{$post_type}_templates", $GLOBALS['_bricks_mcp_test_page_templates'][ $post_type ] ?? [], $this, $post, $post_type );
 		}
 	}
 }

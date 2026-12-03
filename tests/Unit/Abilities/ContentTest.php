@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'] );
 	}
 
 	/**
@@ -1188,6 +1188,59 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'publish', $valid['status'] );
 		$this->assertArrayNotHasKey( 'pageTemplateReset', $valid );
 		$this->assertSame( 'landing.php', get_post_meta( 32, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * The theme's templates are looked up for the post with its new status, as wp_insert_post() checks them after saving the row,
+	 * also when the theme reads that status by post ID.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_page_template_for_the_new_status(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				$file               = $post && 'publish' === get_post( $post->ID )->post_status ? 'publish-only.php' : 'draft-only.php';
+				$templates[ $file ] = 'Status-only';
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'publish-only.php' );
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 32,
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			],
+			[ '_wp_page_template' => 'draft-only.php' ]
+		);
+
+		$kept  = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+		$reset = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => 32,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $kept );
+		$this->assertSame( 'publish', $kept['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $kept );
+		$this->assertSame( 'publish-only.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+		$this->assertIsArray( $reset );
+		$this->assertSame( 'publish', $reset['status'] );
+		$this->assertSame( 'draft-only.php', $reset['pageTemplateReset'] );
+		$this->assertSame( 'default', get_post_meta( 32, '_wp_page_template', true ) );
 	}
 
 	/**
