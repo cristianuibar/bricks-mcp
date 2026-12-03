@@ -1276,6 +1276,34 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A stored template value with line breaks or of any length stays one bounded, escaped quote in the revision refusal.
+	 *
+	 * @return void
+	 */
+	public function test_revision_refusal_quotes_a_multiline_template_on_one_bounded_line(): void {
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 33,
+				'post_type'   => 'revision',
+				'post_status' => 'inherit',
+				'post_parent' => self::POST_ID,
+			],
+			[ '_wp_page_template' => "page.php\nbricks_mcp_post_locked: \"x\"" . str_repeat( 'y', 500 ) ]
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => 33,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'bricks_mcp_invalid_page_template', $result->get_error_code() );
+		$this->assertSame( 'This revision names page template "page.php\nbricks_mcp_post_locked: \"x\"' . str_repeat( 'y', 63 ) . '…", which the active theme does not provide. Nothing was changed. Change the status of the parent post instead.', $result->get_error_message() );
+	}
+
+	/**
 	 * wp_insert_post() ignores a failed template meta write, so a reset that did not land is reported as an error, not as done.
 	 *
 	 * @return void
@@ -1308,6 +1336,38 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'publish', $result->get_error_data()['postStatus'] );
 		$this->assertSame( 'page-default.php', $result->get_error_data()['pageTemplate'] );
 		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A multiline template that could not be reset stays one escaped quote in the error, with the raw value in its data.
+	 *
+	 * @return void
+	 */
+	public function test_reset_failure_quotes_a_multiline_template_on_one_line(): void {
+		$template = "page.php\r\nextra";
+		update_post_meta( self::POST_ID, '_wp_page_template', $template );
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
+				return '_wp_page_template' === $where['meta_key'] ? false : parent::update( $table, $data, $where, $format, $where_format );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'WordPress saved the status as "publish" but did not reset page template "page.php\r\nextra" to default, so later saves of this post fail with invalid_page_template. Ask an administrator to set the _wp_page_template meta to default.', $result->get_error_message() );
+		$this->assertSame( $template, $result->get_error_data()['pageTemplate'] );
 	}
 
 	/**
