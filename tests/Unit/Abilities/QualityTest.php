@@ -465,6 +465,36 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * An unlinked image with alt text and an array-valued aria-labelledby raised an "Array to string conversion" warning on every diagnosis (#745).
+	 *
+	 * @return void
+	 */
+	public function test_array_valued_labelledby_raises_no_warning(): void {
+		$this->fake_elements(
+			[
+				$this->element( 'img001', 'image', [ 'altText' => 'Partner logo', '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => [ 'caption' ] ] ] ] ),
+			]
+		);
+
+		$warnings = [];
+		set_error_handler(
+			static function ( int $errno, string $message ) use ( &$warnings ): bool {
+				$warnings[] = $message;
+				return true;
+			}
+		);
+
+		try {
+			$report = $this->diagnose();
+		} finally {
+			restore_error_handler();
+		}
+
+		$this->assertSame( [], $warnings );
+		$this->assertSame( [], $this->ids_by_type( $report ) );
+	}
+
+	/**
 	 * An icon whose aria-labelledby points to an empty or missing element was reported clean (#664), also after following the ariaLabel fix.
 	 * A linked image in that state was told to set link.ariaLabel, a property on its link string (#689).
 	 *
