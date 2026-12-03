@@ -1144,8 +1144,10 @@ final class Quality implements Module {
 			return [];
 		}
 
-		// Text HTML that could not be parsed may hold the target, so a fragment that occurs in it is not reported.
-		if ( [] !== array_filter( $labels['unchecked'] ?? [], static fn( string $html ): bool => str_contains( $html, $fragment ) ) ) {
+		// Text HTML that could not be parsed may hold the target, so a fragment that is a whole id value in it is not reported; data-id or id="faq-old" does not hold #faq.
+		$target = '/(?<![\w-])id\s*=\s*["\']?\s*' . preg_quote( $fragment, '/' ) . '\s*(?=["\'\s>]|\z)/i';
+
+		if ( [] !== array_filter( $labels['unchecked'] ?? [], static fn( string $html ): bool => 1 === preg_match( $target, html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) ) {
 			return [];
 		}
 
