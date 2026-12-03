@@ -36,7 +36,12 @@ final class DebugLogAccessTest extends TestCase {
 	 */
 	private const STALL_TIMEOUT = 1;
 
-	private const EARLIER_TARGET = '/tmp/bricks-mcp-access-test.log';
+	private const EARLIER_TARGET = 'bricks-mcp-access-test.log';
+
+	/**
+	 * @var list<array{string, string, int}>
+	 */
+	private array $requests = [];
 
 	/**
 	 * Logs a canary through the requesting site's WordPress and reports where it went.
@@ -149,48 +154,34 @@ PHP;
 	}
 
 	public function test_regular_file_at_the_earlier_target_does_not_stop_the_symlink_check(): void {
-		$bytes = 'earlier target ' . bin2hex( random_bytes( 8 ) );
-
-		try {
-			$this->assertSame( 'ready', $this->place_earlier_target( 'file', $bytes ) );
-			$this->run_symlink_check();
-			$this->assertSame( $bytes, $this->read_earlier_target() );
-		} finally {
-			$this->remove_earlier_target();
-		}
+		$this->check_beside_earlier_target( 'file', 'earlier target ' . bin2hex( random_bytes( 8 ) ) );
 	}
 
 	public function test_directory_at_an_earlier_target_does_not_stop_the_symlink_check(): void {
-		try {
-			$this->assertSame( 'ready', $this->place_earlier_target( 'directory' ) );
-			$this->run_symlink_check();
-		} finally {
-			$this->remove_earlier_target();
-		}
+		$this->check_beside_earlier_target( 'directory' );
 	}
 
 	public function test_lost_setup_response_is_reported_and_the_retry_reaches_denial(): void {
-		$bytes = 'sentinel ' . bin2hex( random_bytes( 8 ) );
+		$bytes    = 'sentinel ' . bin2hex( random_bytes( 8 ) );
+		$dir      = $this->make_private_tmp();
+		$reported = null;
 
 		try {
-			$this->assertSame( 'ready', $this->place_earlier_target( 'file', $bytes ) );
-
-			$reported = null;
 			try {
-				$this->assert_symlinked_outside_log_denied( true );
-			} catch ( SkippedTest $skipped ) {
-				$this->fail( 'The check skipped on ' . self::EARLIER_TARGET . ' instead of running: ' . $skipped->getMessage() );
+				$this->place_earlier_target( $dir, 'file', $bytes, true );
 			} catch ( AssertionFailedError $failure ) {
 				$reported = $failure->getMessage();
 			}
-			$this->assertIsString( $reported, 'The check passed after its setup response was lost.' );
-			$this->assertStringContainsString( 'The setup response was lost.', $reported );
-			$this->assertSame( $bytes, $this->read_earlier_target() );
+			$this->assertSame( 'The response was lost.', $reported );
+			$setup = dirname( __DIR__, 2 ) . '/' . basename( end( $this->requests )[1] );
+			$this->assertSame( $bytes, $this->read_earlier_target( $dir ), 'Apache did not create the fixture before its response was lost.' );
+			$this->assertFileDoesNotExist( $setup, 'The failed setup left its page in the checkout.' );
 
-			$this->run_symlink_check();
-			$this->assertSame( $bytes, $this->read_earlier_target() );
+			$this->place_earlier_target( $dir, 'file', $bytes );
+			$this->run_symlink_check( $dir );
+			$this->assertSame( $bytes, $this->read_earlier_target( $dir ) );
 		} finally {
-			$this->remove_earlier_target();
+			$this->remove_private_tmp( $dir );
 		}
 	}
 
@@ -582,19 +573,14 @@ PHP;
 	/**
 	 * Runs the probe on a site.
 	 *
-	 * @param bool $discard_response
 	 * @return array{array{log: string, target: string, root: string, file: bool, written: bool}, string} What it reports, and its canary.
 	 */
-	private function probe( string $server, string $log_path = '', bool $discard_response = false ): array {
+	private function probe( string $server, string $log_path = '' ): array {
 		[ $probe, $canary ] = $this->write_probe( '', $log_path );
 		$file               = dirname( __DIR__, 2 ) . '/' . $probe;
 
 		try {
 			[ $status, $body ] = $this->get( $server, '/wp-content/plugins/bricks-mcp/' . $probe );
-			if ( $discard_response ) {
-				$this->assertSame( 200, $status, "The setup did not finish before its response was lost on {$server}:\n{$body}" );
-				$this->fail( 'The setup response was lost.' );
-			}
 			$this->assertSame( 200, $status, "The probe failed on {$server}:\n{$body}" );
 
 			$lines = explode( "\n", trim( $body ) );
@@ -641,13 +627,16 @@ PHP;
 	/**
 	 * Runs PHP code on a site's web server and returns what it prints.
 	 */
-	private function run_on_server( string $server, string $code ): string {
+	private function run_on_server( string $server, string $code, bool $lose_response = false ): string {
 		$page = $this->write_page( $code );
 		$file = dirname( __DIR__, 2 ) . '/' . $page;
 
 		try {
 			[ $status, $body ] = $this->get( $server, '/wp-content/plugins/bricks-mcp/' . $page );
 			$this->assertSame( 200, $status, "The page failed on {$server}:\n{$body}" );
+			if ( $lose_response ) {
+				$this->fail( 'The response was lost.' );
+			}
 
 			return $body;
 		} finally {
@@ -657,55 +646,74 @@ PHP;
 		}
 	}
 
-	private function place_earlier_target( string $kind, string $bytes = '' ): string {
-		$path     = var_export( self::EARLIER_TARGET, true );
-		$contents = var_export( $bytes, true );
-		if ( 'file' === $kind ) {
-			$code = "\$path = {$path};\n\$bytes = {$contents};\nif ( is_dir( \$path ) && ! is_link( \$path ) ) {\n\tif ( ! @rmdir( \$path ) ) {\n\t\texit( 'refused' );\n\t}\n} elseif ( file_exists( \$path ) || is_link( \$path ) ) {\n\tif ( ! @unlink( \$path ) ) {\n\t\texit( 'refused' );\n\t}\n}\nexit( false !== file_put_contents( \$path, \$bytes ) ? 'ready' : 'refused' );";
-		} else {
-			$code = "\$path = {$path};\nif ( is_link( \$path ) || is_file( \$path ) ) {\n\tif ( ! @unlink( \$path ) ) {\n\t\texit( 'refused' );\n\t}\n}\nexit( ( is_dir( \$path ) && ! is_link( \$path ) ) || @mkdir( \$path ) ? 'ready' : 'refused' );";
-		}
+	private function check_beside_earlier_target( string $kind, string $bytes = '' ): void {
+		$dir = $this->make_private_tmp();
 
-		return trim( $this->run_on_server( self::SERVER, $code ) );
-	}
-
-	private function read_earlier_target(): string {
-		$path = var_export( self::EARLIER_TARGET, true );
-
-		return $this->run_on_server( self::SERVER, "\$path = {$path};\nif ( ! is_file( \$path ) || is_link( \$path ) ) {\n\texit( 'gone' );\n}\necho file_get_contents( \$path );" );
-	}
-
-	private function remove_earlier_target(): void {
-		$path = var_export( self::EARLIER_TARGET, true );
-		$this->run_on_server( self::SERVER, "\$path = {$path};\nif ( is_link( \$path ) || is_file( \$path ) ) {\n\t@unlink( \$path );\n} elseif ( is_dir( \$path ) && ! is_link( \$path ) ) {\n\t@rmdir( \$path );\n}" );
-	}
-
-	private function run_symlink_check(): void {
 		try {
-			$this->assert_symlinked_outside_log_denied();
-		} catch ( SkippedTest $skipped ) {
-			$this->fail( 'The check skipped on ' . self::EARLIER_TARGET . ' instead of running: ' . $skipped->getMessage() );
+			$this->place_earlier_target( $dir, $kind, $bytes );
+			$this->run_symlink_check( $dir );
+			$this->assertSame( 'file' === $kind ? $bytes : 'directory', $this->read_earlier_target( $dir ) );
+		} finally {
+			$this->remove_private_tmp( $dir );
 		}
+	}
+
+	private function make_private_tmp(): string {
+		$dir = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, '$dir = ' . var_export( $dir, true ) . ";\nexit( @mkdir( \$dir, 0700 ) ? 'ready' : 'refused' );" ) ), "Could not create {$dir} on the tests site." );
+
+		return $dir;
+	}
+
+	private function place_earlier_target( string $dir, string $kind, string $bytes = '', bool $lose_response = false ): void {
+		$path = var_export( $dir . '/' . self::EARLIER_TARGET, true );
+		$make = 'file' === $kind ? 'false !== file_put_contents( $path, ' . var_export( $bytes, true ) . ' )' : 'is_dir( $path ) || mkdir( $path )';
+		$code = "\$path = {$path};\nexit( {$make} ? 'ready' : 'refused' );";
+
+		$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, $code, $lose_response ) ) );
+	}
+
+	private function read_earlier_target( string $dir ): string {
+		$path = var_export( $dir . '/' . self::EARLIER_TARGET, true );
+
+		return $this->run_on_server( self::SERVER, "\$path = {$path};\necho is_link( \$path ) ? 'link' : ( is_dir( \$path ) ? 'directory' : ( is_file( \$path ) ? file_get_contents( \$path ) : 'gone' ) );" );
+	}
+
+	private function remove_private_tmp( string $dir ): void {
+		$path = var_export( $dir, true );
+		$this->run_on_server( self::SERVER, "\$dir = {$path};\nforeach ( glob( \$dir . '/*' ) ?: [] as \$entry ) {\n\tis_dir( \$entry ) && ! is_link( \$entry ) ? @rmdir( \$entry ) : @unlink( \$entry );\n}\n@rmdir( \$dir );" );
+	}
+
+	private function run_symlink_check( string $dir ): void {
+		try {
+			$log = $this->assert_symlinked_outside_log_denied( $dir );
+		} catch ( SkippedTest $skipped ) {
+			$this->fail( "The check skipped beside {$dir}/" . self::EARLIER_TARGET . ' instead of running: ' . $skipped->getMessage() );
+		}
+		$this->assertContains( [ self::SERVER, $log, 403 ], $this->requests, "The check never requested {$log}." );
 	}
 
 	/**
 	 * Links a log in the denied logs folder to a file in the tests site's own /tmp and runs the configured check on it.
 	 *
-	 * @param bool $discard_response
+	 *
+	 * @return string The log's URL path.
 	 */
-	private function assert_symlinked_outside_log_denied( bool $discard_response = false ): void {
+	private function assert_symlinked_outside_log_denied( string $dir = '/tmp' ): string {
 		$name   = 'bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) . '.log';
 		$link   = dirname( __DIR__, 2 ) . '/logs/' . $name;
-		$target = '/tmp/' . $name;
+		$target = "{$dir}/{$name}";
 
 		try {
 			$this->create_symlink( $target, $link );
-			[ $site, $canary ] = $this->probe( self::SERVER, "wp-content/logs/{$name}", $discard_response );
+			[ $site, $canary ] = $this->probe( self::SERVER, "wp-content/logs/{$name}" );
 
 			$this->assertSame( "{$site['root']}wp-content/logs/{$name}", $site['log'] );
 			// The site sees the link: a regular file left in its place would report itself as its target.
 			$this->assertSame( $target, $site['target'] );
 			$this->assert_configured_log_denied( self::SERVER, $site, $canary );
+
+			return "/wp-content/logs/{$name}";
 		} finally {
 			if ( is_link( $link ) || file_exists( $link ) ) {
 				unlink( $link );
@@ -806,6 +814,7 @@ PHP;
 		stream_set_timeout( $stream, $timeout );
 
 		preg_match( '#^HTTP/\S+ (\d{3})#', stream_get_meta_data( $stream )['wrapper_data'][0], $matches );
+		$this->requests[] = [ $server, $path, (int) $matches[1] ];
 
 		return [ (int) $matches[1], $stream ];
 	}
