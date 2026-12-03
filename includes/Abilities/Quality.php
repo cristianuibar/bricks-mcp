@@ -1137,8 +1137,9 @@ final class Quality implements Module {
 			return [];
 		}
 
-		$url      = is_string( $link['url'] ?? null ) ? trim( $link['url'] ) : '';
-		$fragment = substr( $url, 1 );
+		$url = is_string( $link['url'] ?? null ) ? trim( $link['url'] ) : '';
+		// A fragment directive such as ":~:text=Billing" is not part of the id, and "#:~:text=Billing" only scrolls to the text, so its empty id is skipped below.
+		$fragment = explode( ':~:', substr( $url, 1 ), 2 )[0];
 
 		// Only a literal fragment is checked, so dynamic data and encoded fragments are skipped and the message prints safe text. "#top" scrolls to the top without a target.
 		if ( ! str_starts_with( $url, '#' ) || 1 !== preg_match( self::LITERAL_FRAGMENT_PATTERN, $fragment ) || 'top' === strtolower( $fragment ) || array_key_exists( $fragment, $labels['ids'] ?? [] ) ) {
