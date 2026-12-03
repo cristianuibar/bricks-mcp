@@ -117,6 +117,10 @@ final class Content implements Module {
 	// The wp_posts columns besides ID, matched before a page template reset writes over the template it checked against them.
 	private const POST_COLUMNS = [ 'post_author', 'post_date', 'post_date_gmt', 'post_content', 'post_title', 'post_excerpt', 'post_status', 'comment_status', 'ping_status', 'post_password', 'post_name', 'to_ping', 'pinged', 'post_modified', 'post_modified_gmt', 'post_content_filtered', 'post_parent', 'guid', 'menu_order', 'post_type', 'post_mime_type', 'comment_count' ];
 
+	private const META_FINGERPRINT = "CONCAT( COUNT(*), ':', BIT_XOR( CAST( CONV( LEFT( MD5( CONCAT_WS( 0x00, meta_id, CAST( meta_key AS BINARY ), CAST( meta_value AS BINARY ) ) ), 16 ), 16, 10 ) AS UNSIGNED ) ) )";
+
+	private const TEMPLATE_RESET_ATTEMPTS = 3;
+
 	private const SEO_PLUGIN_NAMES = [
 		'yoast'    => 'Yoast SEO',
 		'rankmath' => 'Rank Math',
@@ -1218,35 +1222,33 @@ final class Content implements Module {
 	 *
 	 * WordPress's update_metadata() matches a previous value with the column's collation, which would overwrite a save that
 	 * only changed letter case or trailing spaces, so the value is compared as bytes, as in delete_post_meta_if_unchanged().
-	 * Like update_metadata(), the new value is sanitized for the post type first, and an update_post_metadata filter that
-	 * returns a value stops the write. Every column of the post row is matched as bytes in the same UPDATE, as a value
+	 * Every column of the post row is matched as bytes in the same UPDATE, as a value
 	 * checked against the post may be valid for the post a newer save stored, such as one with another status or parent.
 	 *
-	 * @param \WP_Post $post     Post as read when the value was checked.
-	 * @param string   $meta_key Meta key.
-	 * @param mixed    $value    Value read before the update.
-	 * @param mixed    $new      Value to store.
-	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the post, or a filter or the database refused the UPDATE.
+	 * @param \WP_Post $post      Post as read when the value was checked.
+	 * @param string   $meta      post_meta_fingerprint() of the post, read before the value was checked.
+	 * @param string   $meta_key  Meta key.
+	 * @param mixed    $value     Value read before the update.
+	 * @param mixed    $new_value Value to store.
+	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the post or its meta, or a filter or the database refused the UPDATE.
 	 */
-	private function update_post_meta_if_unchanged( \WP_Post $post, string $meta_key, mixed $value, mixed $new ): bool {
+	private function update_post_meta_if_unchanged( \WP_Post $post, string $meta, string $meta_key, mixed $value, mixed $new_value ): bool {
 		global $wpdb;
 
 		$post_id = (int) $post->ID;
-		$new     = sanitize_meta( $meta_key, $new, 'post', get_object_subtype( 'post', $post_id ) );
-
-		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
-		if ( null !== apply_filters( 'update_post_metadata', null, $post_id, $meta_key, $new, $value ) ) {
-			return false;
-		}
 
 		$bytes = static fn( string $column ): string => "CAST( CONVERT( {$column} USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )";
 		$where = [ 'pm.post_id = %d', 'pm.meta_key = %s', $bytes( 'pm.meta_value' ) ];
-		$args  = [ maybe_serialize( $new ), $post_id, $meta_key, maybe_serialize( $value ) ];
+		$args  = [ maybe_serialize( $new_value ), $post_id, $meta_key, maybe_serialize( $value ) ];
 
 		foreach ( self::POST_COLUMNS as $column ) {
 			$where[] = $bytes( "p.{$column}" );
 			$args[]  = (string) $post->$column;
 		}
+
+		$where[] = '( SELECT fingerprint FROM ( SELECT ' . self::META_FINGERPRINT . " AS fingerprint FROM {$wpdb->postmeta} WHERE post_id = %d ) AS meta ) = %s";
+		$args[]  = $post_id;
+		$args[]  = $meta;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- update_metadata() cannot match the value as bytes; the columns are the fixed POST_COLUMNS and every value is a placeholder; the meta cache is cleared below.
 		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} AS pm INNER JOIN {$wpdb->posts} AS p ON p.ID = pm.post_id SET pm.meta_value = %s WHERE " . implode( ' AND ', $where ), ...$args ) );
@@ -1256,6 +1258,19 @@ final class Content implements Module {
 		}
 
 		return $updated > 0;
+	}
+
+	/**
+	 * Fingerprint of every meta row of a post, as bytes.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return string
+	 */
+	private function post_meta_fingerprint( int $post_id ): string {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- the meta cache cannot fingerprint the stored rows; the expression is the fixed META_FINGERPRINT.
+		return (string) $wpdb->get_var( $wpdb->prepare( 'SELECT ' . self::META_FINGERPRINT . " FROM {$wpdb->postmeta} WHERE post_id = %d", $post_id ) );
 	}
 
 	/**
@@ -1522,7 +1537,6 @@ final class Content implements Module {
 
 		$updated = wp_update_post( $update, true );
 
-		// Read the post as stored, since the template reset below matches the row the template is checked against.
 		wp_cache_delete( $post_id, 'posts' );
 		$current = get_post( $post_id );
 
@@ -1548,18 +1562,38 @@ final class Content implements Module {
 			);
 		}
 
-		// A theme may offer a template only for some statuses, so look it up for the saved post and reset one it lacks to default, as the editor does.
-		$template = (string) get_page_template_slug( $current );
-		$reset    = ! $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
+		$attempts  = 0;
+		$reset     = false;
+		$candidate = null;
 
-		// Write only over the stale value of the post as it was checked, so a newer save is kept.
-		if ( $reset && ! $this->update_post_meta_if_unchanged( $current, '_wp_page_template', $template, 'default' ) ) {
-			// Check the post as now stored, since the cached one keeps the status this request saved.
+		// A theme may offer a template only for some statuses, so look it up for the saved post and reset one it lacks to default, as the editor does.
+		while ( ! $revision ) {
+			$meta = $this->post_meta_fingerprint( $post_id );
 			wp_cache_delete( $post_id, 'posts' );
+			wp_cache_delete( $post_id, 'post_meta' );
 			$now = get_post( $post_id );
 
+			if ( null === $now ) {
+				return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
+			}
+
+			$stored   = $now->post_status;
+			$template = (string) get_page_template_slug( $now );
+
+			if ( '' === $template || ( null !== $candidate && $candidate !== $template ) || isset( wp_get_theme()->get_page_templates( $now )[ $template ] ) ) {
+				break;
+			}
+
+			if ( null === $candidate ) {
+				$candidate = $template;
+				$default   = sanitize_meta( '_wp_page_template', 'default', 'post', get_object_subtype( 'post', $post_id ) );
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
+				$vetoed = null !== apply_filters( 'update_post_metadata', null, $post_id, '_wp_page_template', $default, $template );
+				continue;
+			}
+
 			// The meta write can fail, so report a template still stored and still missing from the theme instead of a reset.
-			if ( null !== $now && get_page_template_slug( $now ) === $template && ! isset( wp_get_theme()->get_page_templates( $now )[ $template ] ) ) {
+			if ( $vetoed || self::TEMPLATE_RESET_ATTEMPTS === $attempts++ ) {
 				return new \WP_Error(
 					'bricks_mcp_page_template_reset_failed',
 					/* translators: 1: stored post status, 2: page template file, quoted */
@@ -1572,8 +1606,11 @@ final class Content implements Module {
 				);
 			}
 
-			// Otherwise another request changed the template or the post meanwhile, so nothing was reset.
-			$reset = false;
+			// Write only over the stale value of the post as it was checked, so a newer save is kept.
+			if ( $this->update_post_meta_if_unchanged( $now, $meta, '_wp_page_template', $template, $default ) ) {
+				$reset = true;
+				break;
+			}
 		}
 
 		$result = [

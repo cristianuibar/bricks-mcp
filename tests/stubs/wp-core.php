@@ -429,13 +429,13 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
 			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
 			$column = "{$utf8( 'p\\.(\\w+)' )}\\s*=\\s*{$utf8( $quoted )}";
-			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+AS\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}((?:\\s+AND\\s+{$column})*)\\s*$/i", $query, $matches ) ) {
+			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+AS\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}((?:\\s+AND\\s+{$column})*)\\s+AND\\s+\\(\\s*SELECT\\s+fingerprint\\s+FROM\\s+\\(\\s*SELECT\\s+.+?\\s+AS\\s+fingerprint\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(?<meta_post>\\d+)\\s*\\)\\s+AS\\s+meta\\s*\\)\\s*=\\s*'(?<meta>(?:[^'\\\\]|\\\\.)*)'\\s*$/i", $query, $matches ) ) {
 				$post_id  = (int) $matches[2];
 				$meta_key = stripslashes( $matches[3] );
 				$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
 				$post     = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
 				// Like the binary DELETE, only the row holding exactly the expected bytes, of a post row still holding the given bytes, changes.
-				if ( null === $post || ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) ) {
+				if ( null === $post || ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) || $this->meta_fingerprint( (int) $matches['meta_post'] ) !== stripslashes( $matches['meta'] ) ) {
 					return 0;
 				}
 				preg_match_all( "/{$column}/i", $matches[5], $columns, PREG_SET_ORDER );
@@ -460,6 +460,31 @@ if ( ! class_exists( 'wpdb' ) ) {
 				$value = mb_convert_encoding( $value, 'UTF-8', 'Windows-1252' );
 			}
 			return $this->delete_post_meta_row( (int) $matches[1], stripslashes( $matches[2] ), $value, $binary );
+		}
+
+		/**
+		 * Read the meta fingerprint of a post; any other query fails the test.
+		 *
+		 * @param string $query Prepared SELECT.
+		 * @return string
+		 */
+		public function get_var( string $query ): string {
+			$table = preg_quote( $this->postmeta, '/' );
+			if ( ! preg_match( "/^\\s*SELECT\\s+CONCAT\\(.+\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s*$/is", $query, $matches ) ) {
+				throw new LogicException( "Unsupported query: {$query}" );
+			}
+			return $this->meta_fingerprint( (int) $matches[1] );
+		}
+
+		/**
+		 * Fingerprint of every stored meta row of a post, which changes with any of their bytes.
+		 *
+		 * @param int $post_id Post ID.
+		 * @return string
+		 */
+		protected function meta_fingerprint( int $post_id ): string {
+			$meta = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
+			return count( $meta ) . ':' . md5( serialize( $meta ) );
 		}
 
 		/**
