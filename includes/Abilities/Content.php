@@ -1431,8 +1431,11 @@ final class Content implements Module {
 		}
 
 		// wp_insert_post() rejects a page template the theme lacks only after it has saved the row, so reset it to default first, as the editor does.
-		$template = (string) get_page_template_slug( $post );
-		$reset    = '' !== $template && ! isset( wp_get_theme()->get_page_templates( $post )[ $template ] );
+		// It checks the saved post, and a theme may offer a template only for some statuses, so look it up with the new status.
+		$saved              = clone $post;
+		$saved->post_status = $status;
+		$template           = (string) get_page_template_slug( $post );
+		$reset              = '' !== $template && ! isset( wp_get_theme()->get_page_templates( $saved )[ $template ] );
 
 		// WordPress writes a revision's template meta to its parent, so a reset there would change the parent's template.
 		if ( $reset && false !== wp_is_post_revision( $post ) ) {
