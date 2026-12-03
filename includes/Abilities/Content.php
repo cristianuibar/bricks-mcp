@@ -1211,6 +1211,39 @@ final class Content implements Module {
 	}
 
 	/**
+	 * Update a post meta row only while it still holds the given value.
+	 *
+	 * WordPress's update_metadata() matches a previous value with the column's collation, which would overwrite a save that
+	 * only changed letter case or trailing spaces, so the value is compared as bytes, as in delete_post_meta_if_unchanged().
+	 *
+	 * @param int    $post_id  Post ID.
+	 * @param string $meta_key Meta key.
+	 * @param mixed  $value    Value read before the update.
+	 * @param mixed  $new      Value to store.
+	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or the database refused the UPDATE.
+	 */
+	private function update_post_meta_if_unchanged( int $post_id, string $meta_key, mixed $value, mixed $new ): bool {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_metadata() cannot match the value as bytes; the meta cache is cleared below.
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+				maybe_serialize( $new ),
+				$post_id,
+				$meta_key,
+				maybe_serialize( $value )
+			)
+		);
+		wp_cache_delete( $post_id, 'post_meta' );
+		if ( $updated > 0 ) {
+			wp_cache_set_posts_last_changed();
+		}
+
+		return $updated > 0;
+	}
+
+	/**
 	 * Delete a post meta row only while it still holds the given value.
 	 *
 	 * WordPress's delete_metadata() selects the matching row IDs and then deletes those IDs, so a save between the two is lost.
@@ -1502,10 +1535,7 @@ final class Content implements Module {
 		$reset    = ! $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
 
 		// Write only over the stale value, so a template another request saved meanwhile is kept.
-		if ( $reset && ! update_post_meta( $post_id, '_wp_page_template', 'default', $template ) ) {
-			// A write that changed no row keeps the request's meta cache, so read the stored template again.
-			wp_cache_delete( $post_id, 'post_meta' );
-
+		if ( $reset && ! $this->update_post_meta_if_unchanged( $post_id, '_wp_page_template', $template, 'default' ) ) {
 			// The meta write can fail, so report a stale template still stored instead of a reset.
 			if ( get_page_template_slug( $post_id ) === $template ) {
 				return new \WP_Error(

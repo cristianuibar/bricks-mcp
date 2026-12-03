@@ -1371,8 +1371,8 @@ final class ContentTest extends TestCase {
 		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
 		$previous        = $GLOBALS['wpdb'];
 		$GLOBALS['wpdb'] = new class() extends \wpdb {
-			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
-				return '_wp_page_template' === $where['meta_key'] ? false : parent::update( $table, $data, $where, $format, $where_format );
+			public function query( string $query ): int|false {
+				return str_contains( $query, '_wp_page_template' ) ? false : parent::query( $query );
 			}
 		};
 
@@ -1407,12 +1407,50 @@ final class ContentTest extends TestCase {
 		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
 		$previous                                    = $GLOBALS['wpdb'];
 		$GLOBALS['wpdb']                             = new class() extends \wpdb {
-			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
-				if ( '_wp_page_template' === $where['meta_key'] ) {
-					// A REST edit in another request saves a template the theme provides just before this write.
-					$GLOBALS['_bricks_mcp_test_post_meta'][ $where['post_id'] ]['_wp_page_template'] = 'landing.php';
+			public function query( string $query ): int|false {
+				// A REST edit in another request saves a template the theme provides just before this write.
+				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_wp_page_template'] = 'landing.php';
 				}
-				return parent::update( $table, $data, $where, $format, $where_format );
+				return parent::query( $query );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A template corrected meanwhile only in letter case is kept, though the column's collation matches it to the stale one.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_case_only_template_correction(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'Landing.php' );
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		$previous                                    = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb']                             = new class() extends \wpdb {
+			public function query( string $query ): int|false {
+				// A REST edit in another request fixes only the letter case just before this write.
+				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_wp_page_template'] = 'landing.php';
+				}
+				return parent::query( $query );
 			}
 		};
 
@@ -1444,8 +1482,8 @@ final class ContentTest extends TestCase {
 		update_post_meta( self::POST_ID, '_wp_page_template', $template );
 		$previous        = $GLOBALS['wpdb'];
 		$GLOBALS['wpdb'] = new class() extends \wpdb {
-			public function update( string $table, array $data, array $where, array|string|null $format = null, array|string|null $where_format = null ): int|false {
-				return '_wp_page_template' === $where['meta_key'] ? false : parent::update( $table, $data, $where, $format, $where_format );
+			public function query( string $query ): int|false {
+				return str_contains( $query, '_wp_page_template' ) ? false : parent::query( $query );
 			}
 		};
 

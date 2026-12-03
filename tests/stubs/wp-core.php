@@ -280,7 +280,9 @@ if ( ! class_exists( 'wpdb' ) ) {
 			if ( $this->postmeta !== $table || ! array_key_exists( $meta_key, $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [] ) ) {
 				return 0;
 			}
-			if ( isset( $where['meta_value'] ) && (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) !== (string) $where['meta_value'] ) {
+			// Like MySQL's default collations, a meta_value match ignores letter case and trailing spaces.
+			$collate = static fn( string $text ): string => mb_strtolower( rtrim( $text, ' ' ) );
+			if ( isset( $where['meta_value'] ) && $collate( (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) ) !== $collate( (string) $where['meta_value'] ) ) {
 				return 0;
 			}
 			if ( (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) === (string) maybe_serialize( $data['meta_value'] ) ) {
@@ -343,7 +345,7 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
-		 * Run a post meta DELETE on post_id, meta_key and meta_value; any other query fails the test.
+		 * Run a post meta DELETE, or a binary-matched UPDATE, on post_id, meta_key and meta_value; any other query fails the test.
 		 *
 		 * Like MySQL, keywords ignore letter case and whitespace is optional inside parentheses and around "=";
 		 * CAST must be followed directly by "(", as MySQL requires without IGNORE_SPACE.
@@ -364,6 +366,17 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$table  = preg_quote( $this->postmeta, '/' );
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
 			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
+			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+SET\\s+meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
+				$post_id  = (int) $matches[2];
+				$meta_key = stripslashes( $matches[3] );
+				$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
+				// Like the binary DELETE, only the row holding exactly the expected bytes changes.
+				if ( ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) ) {
+					return 0;
+				}
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[1] ) );
+				return 1;
+			}
 			if ( preg_match( "/^{$prefix}{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
 				return $this->delete_post_meta_row( (int) $matches[1], stripslashes( $matches[2] ), stripslashes( $matches[3] ), true );
 			}
