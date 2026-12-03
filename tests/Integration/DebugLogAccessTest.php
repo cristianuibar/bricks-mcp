@@ -161,28 +161,32 @@ PHP;
 		$this->check_beside_earlier_target( 'directory' );
 	}
 
+	/**
+	 * A setup reply lost after Apache placed the fixture fails the case, which still removes its private /tmp folder.
+	 *
+	 * The reply is lost only once the setup page answered 200, so Apache placed the file. The case
+	 * goes through check_beside_earlier_target(), the caller that owns the cleanup, so a setup
+	 * moved out of that caller's try leaves the folder and fails here. A retry then reaches the denial.
+	 */
 	public function test_lost_setup_response_is_reported_and_the_retry_reaches_denial(): void {
 		$bytes    = 'sentinel ' . bin2hex( random_bytes( 8 ) );
-		$dir      = $this->make_private_tmp();
+		$dir      = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
 		$reported = null;
 
 		try {
-			try {
-				$this->place_earlier_target( $dir, 'file', $bytes, true );
-			} catch ( AssertionFailedError $failure ) {
-				$reported = $failure->getMessage();
-			}
-			$this->assertSame( 'The response was lost.', $reported );
-			$setup = dirname( __DIR__, 2 ) . '/' . basename( end( $this->requests )[1] );
-			$this->assertSame( $bytes, $this->read_earlier_target( $dir ), 'Apache did not create the fixture before its response was lost.' );
-			$this->assertFileDoesNotExist( $setup, 'The failed setup left its page in the checkout.' );
-
-			$this->place_earlier_target( $dir, 'file', $bytes );
-			$this->run_symlink_check( $dir );
-			$this->assertSame( $bytes, $this->read_earlier_target( $dir ) );
-		} finally {
-			$this->remove_private_tmp( $dir );
+			$this->check_beside_earlier_target( 'file', $bytes, $dir, true );
+		} catch ( AssertionFailedError $failure ) {
+			$reported = $failure->getMessage();
 		}
+		$this->assertSame( 'The response was lost.', $reported );
+		$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $dir, true ) . ";\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The failed case left its private /tmp folder.' );
+		foreach ( $this->requests as [ , $path ] ) {
+			if ( preg_match( '#^/wp-content/plugins/bricks-mcp/(bricks-mcp-access-test-[0-9a-f]+\.php)$#', $path, $page ) ) {
+				$this->assertFileDoesNotExist( dirname( __DIR__, 2 ) . '/' . $page[1], 'The failed case left a page in the checkout.' );
+			}
+		}
+
+		$this->check_beside_earlier_target( 'file', $bytes );
 	}
 
 	public function test_lost_reply_to_making_the_private_tmp_removes_only_a_folder_this_case_made(): void {
@@ -670,11 +674,17 @@ PHP;
 		}
 	}
 
-	private function check_beside_earlier_target( string $kind, string $bytes = '' ): void {
-		$dir = $this->make_private_tmp();
+	/**
+	 * Places the earlier target in a private /tmp folder of its own, runs the symlink check beside it, and removes the folder.
+	 *
+	 * @param string $dir                 The private folder, '' for a fresh name.
+	 * @param bool   $lose_setup_response Whether the reply to placing the target is lost, see run_on_server().
+	 */
+	private function check_beside_earlier_target( string $kind, string $bytes = '', string $dir = '', bool $lose_setup_response = false ): void {
+		$dir = $this->make_private_tmp( $dir );
 
 		try {
-			$this->place_earlier_target( $dir, $kind, $bytes );
+			$this->place_earlier_target( $dir, $kind, $bytes, $lose_setup_response );
 			$this->run_symlink_check( $dir );
 			$this->assertSame( 'file' === $kind ? $bytes : 'directory', $this->read_earlier_target( $dir ) );
 		} finally {
