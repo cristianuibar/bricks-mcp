@@ -35,6 +35,7 @@ function bricks_mcp_test_reset(): void {
 	$GLOBALS['_bricks_mcp_test_page_templates']     = [];
 	$GLOBALS['shortcode_tags']                      = [];
 	$GLOBALS['_bricks_mcp_test_wp_update_post_error_after_save'] = false;
+	$GLOBALS['_bricks_mcp_test_wp_update_post_deleted']          = false;
 	// An array turns on the request's post cache in get_post(), as WordPress keeps it; null leaves it off.
 	$GLOBALS['_bricks_mcp_test_post_cache'] = null;
 	// An array turns on the request's post meta cache in get_post_meta(), as WordPress keeps it; null leaves it off.
@@ -524,7 +525,11 @@ if ( ! function_exists( 'wp_delete_attachment' ) ) {
 if ( ! function_exists( 'wp_update_post' ) ) {
 	function wp_update_post( array|object $postarr = [], bool $wp_error = false ): int|WP_Error {
 		$fields = (array) $postarr;
-		$post   = get_post( (int) ( $fields['ID'] ?? 0 ) );
+		// A test sets this to delete the post permanently, as a concurrent request can, before the update reads it.
+		if ( ! empty( $GLOBALS['_bricks_mcp_test_wp_update_post_deleted'] ) ) {
+			unset( $GLOBALS['_bricks_mcp_test_posts'][ (int) ( $fields['ID'] ?? 0 ) ] );
+		}
+		$post = get_post( (int) ( $fields['ID'] ?? 0 ) );
 		if ( ! $post ) {
 			return $wp_error ? new WP_Error( 'invalid_post', 'Invalid post ID.' ) : 0;
 		}

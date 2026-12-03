@@ -1449,11 +1449,17 @@ final class Content implements Module {
 		}
 
 		$updated = wp_update_post( $update, true );
+		$current = get_post( $post_id );
+
+		// Another request may delete the post permanently meanwhile, which leaves no stored status to report.
+		if ( null === $current ) {
+			return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
+		}
+
+		$stored = $current->post_status;
 
 		if ( is_wp_error( $updated ) ) {
 			// The row may already be saved when WordPress fails later, so report the stored status too.
-			$stored = get_post( $post_id )->post_status;
-
 			return new \WP_Error(
 				'bricks_mcp_status_failed',
 				$stored === $previous
@@ -1466,8 +1472,6 @@ final class Content implements Module {
 				]
 			);
 		}
-
-		$stored = get_post( $post_id )->post_status;
 
 		// wp_insert_post() ignores a failed template meta write, so confirm the reset landed before reporting it.
 		if ( $reset && get_page_template_slug( $post_id ) === $template ) {
