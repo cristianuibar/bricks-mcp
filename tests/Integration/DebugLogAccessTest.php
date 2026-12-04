@@ -253,6 +253,32 @@ PHP;
 	}
 
 	/**
+	 * A cleanup that cannot delete its private /tmp folder fails the case instead of passing with the folder left.
+	 *
+	 * A file inside a folder at the earlier target makes the cleanup's deletions fail, as a read-only /tmp would.
+	 */
+	public function test_cleanup_that_cannot_delete_the_private_tmp_fails(): void {
+		$dir      = $this->make_private_tmp();
+		$stuck    = var_export( "{$dir}/" . self::EARLIER_TARGET . '/stuck', true );
+		$reported = null;
+
+		try {
+			$this->place_earlier_target( $dir, 'directory' );
+			$this->assertSame( 'ready', $this->run_on_server( self::SERVER, "exit( false !== file_put_contents( {$stuck}, 'stuck' ) ? 'ready' : 'refused' );" ) );
+			try {
+				$this->remove_private_tmp( $dir );
+			} catch ( AssertionFailedError $failure ) {
+				$reported = $failure->getMessage();
+			}
+			$this->assertStringStartsWith( "Could not delete {$dir} on the tests site.", (string) $reported );
+			$this->assertSame( 'directory', $this->read_earlier_target( $dir ), 'The failed cleanup did not leave the folder it reported.' );
+		} finally {
+			$this->run_on_server( self::SERVER, "@unlink( {$stuck} );" );
+			$this->remove_private_tmp( $dir );
+		}
+	}
+
+	/**
 	 * A denied log that is a symlink to a served file under the web root fails the configured check at the file's URL.
 	 *
 	 * The link sits in the denied logs folder and points to a fresh folder of the checkout that
@@ -782,9 +808,12 @@ PHP;
 		return $this->run_on_server( self::SERVER, "\$path = {$path};\necho is_link( \$path ) ? 'link' : ( is_dir( \$path ) ? 'directory' : ( is_file( \$path ) ? file_get_contents( \$path ) : 'gone' ) );" );
 	}
 
+	/**
+	 * Removes a private /tmp folder from the tests site, failing when it is still there: a read-only /tmp would leave it.
+	 */
 	private function remove_private_tmp( string $dir ): void {
 		$path = var_export( $dir, true );
-		$this->run_on_server( self::SERVER, "\$dir = {$path};\nforeach ( glob( \$dir . '/*' ) ?: [] as \$entry ) {\n\tis_dir( \$entry ) && ! is_link( \$entry ) ? @rmdir( \$entry ) : @unlink( \$entry );\n}\n@rmdir( \$dir );" );
+		$this->assertSame( 'gone', $this->run_on_server( self::SERVER, "\$dir = {$path};\nforeach ( glob( \$dir . '/*' ) ?: [] as \$entry ) {\n\tis_dir( \$entry ) && ! is_link( \$entry ) ? @rmdir( \$entry ) : @unlink( \$entry );\n}\n@rmdir( \$dir );\nclearstatcache();\necho file_exists( \$dir ) || is_link( \$dir ) ? 'left' : 'gone';" ), "Could not delete {$dir} on the tests site." );
 	}
 
 	/**
