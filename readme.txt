@@ -111,6 +111,11 @@ No. Uninstalling removes only this plugin's options and transients. It does not 
 
 == Changelog ==
 
+= Unreleased =
+
+Fixes:
+* update-seo: when the post is open in an editor (an active edit lock, including your own), the result adds a `post_open_in_editor` warning. The values are still written, but saving that editor tab without reloading it can overwrite them; Yoast SEO, for one, then deletes the Open Graph title and description. Reload the editor before saving.
+
 = 2.0.4 =
 Final 2.0.x release. GitHub now marks this release as Latest. No settings change and no action is needed after updating from 2.0.x. If you are upgrading from 1.x, follow the 2.0.0 upgrade notice first.
 
