@@ -27,6 +27,9 @@
 	"devDependencies": {
 		"@wordpress/env": "^12.2.0"
 	},
+	"overrides": {
+		"isomorphic-git": "1.38.10"
+	},
 	"engines": {
 		"node": ">=24.18.0",
 		"npm": ">=11.16.0"
