@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['wp_check_post_lock_window'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['wp_check_post_lock_window'], $GLOBALS['_bricks_mcp_test_hooks']['save_post'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'] );
 	}
 
 	/**
@@ -1555,6 +1555,104 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'publish', $result['status'] );
 		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
 		$this->assertSame( $selected, get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * Only the template read before the status was saved is reset: one another request saves while the status is saved, such as
+	 * a template the theme offers administrators only, was checked by that request and is kept.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_another_request_saves_meanwhile(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_action(
+			'save_post',
+			static function ( $post_id ): void {
+				// An administrator's REST request saves campaign.php, which this editor's request is not offered.
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ]['_wp_page_template'] = 'campaign.php';
+			}
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'campaign.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * Like update_metadata(), an update_post_metadata filter that returns a value stops the reset, which is then reported as not saved.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_a_filter_protects(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'update_post_metadata',
+			static fn( $check, $object_id, $meta_key ) => '_wp_page_template' === $meta_key ? false : $check,
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'publish', get_post( self::POST_ID )->post_status );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * Like update_metadata(), the reset value passes the post type's meta sanitizer before the update_post_metadata filter sees it,
+	 * and the sanitized value is stored.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_sanitizes_the_page_template_reset_for_the_post_type(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter( 'sanitize_post_meta__wp_page_template_for_page', static fn( $value ) => 'default' === $value ? 'landing.php' : $value );
+		$seen = [];
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key, $meta_value ) use ( &$seen ) {
+				$seen[] = $meta_value;
+				return $check;
+			},
+			10,
+			4
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'page-default.php', $result['pageTemplateReset'] );
+		$this->assertSame( [ 'landing.php' ], $seen );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
 	}
 
 	/**

@@ -167,6 +167,24 @@ if ( ! function_exists( 'wp_is_post_revision' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_object_subtype' ) ) {
+	function get_object_subtype( string $object_type, int $object_id ): string {
+		// WordPress's implementation for posts: the subtype is the post type.
+		$object_subtype = 'post' === $object_type ? (string) get_post_type( $object_id ) : '';
+		return apply_filters( "get_object_subtype_{$object_type}", $object_subtype, $object_id );
+	}
+}
+
+if ( ! function_exists( 'sanitize_meta' ) ) {
+	function sanitize_meta( string $meta_key, mixed $meta_value, string $object_type, string $object_subtype = '' ): mixed {
+		// WordPress core's implementation: a subtype sanitizer, when registered, replaces the general one.
+		if ( ! empty( $object_subtype ) && has_filter( "sanitize_{$object_type}_meta_{$meta_key}_for_{$object_subtype}" ) ) {
+			return apply_filters( "sanitize_{$object_type}_meta_{$meta_key}_for_{$object_subtype}", $meta_value, $meta_key, $object_type, $object_subtype );
+		}
+		return apply_filters( "sanitize_{$object_type}_meta_{$meta_key}", $meta_value, $meta_key, $object_type );
+	}
+}
+
 if ( ! function_exists( 'update_metadata' ) ) {
 	function update_metadata( string $meta_type, int $object_id, string $meta_key, mixed $meta_value, mixed $prev_value = '' ): int|bool {
 		// WordPress unslashes meta values before storing them.
@@ -577,6 +595,8 @@ if ( ! function_exists( 'wp_update_post' ) ) {
 			}
 			update_post_meta( $post->ID, '_wp_page_template', $template );
 		}
+		// Like wp_insert_post(), save_post runs once the row and its template are saved.
+		do_action( 'save_post', $post->ID, $post, true );
 		return $post->ID;
 	}
 }

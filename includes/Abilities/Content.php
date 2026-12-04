@@ -1495,6 +1495,7 @@ final class Content implements Module {
 		}
 
 		$template = (string) get_page_template_slug( $post );
+		$original = $template;
 		$revision = false !== wp_is_post_revision( $post );
 
 		// WordPress writes a revision's template meta to its parent, so a reset there would change the parent's template.
@@ -1538,25 +1539,33 @@ final class Content implements Module {
 		}
 
 		// A theme may offer a template only for some statuses, so look it up for the saved post and reset one it lacks to default, as the editor does.
+		// Only the template read before the save is reset: another request that saved one meanwhile checked it for its own user.
 		$template = (string) get_page_template_slug( $current );
-		$invalid  = ! $revision && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
+		$invalid  = ! $revision && '' !== $template && $original === $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
 		$reset    = false;
 
 		if ( $invalid ) {
 			global $wpdb;
 
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_post_meta() cannot match the old value in its UPDATE; the meta cache is cleared below.
-			$written = $wpdb->query(
-				$wpdb->prepare(
-					"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
-					'default',
-					$post_id,
-					'_wp_page_template',
-					maybe_serialize( $template )
-				)
-			);
+			// Like update_metadata(), sanitize the value for the post type, then let an update_post_metadata filter stop the write.
+			$default = sanitize_meta( '_wp_page_template', 'default', 'post', get_object_subtype( 'post', $post_id ) );
+
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
+			if ( null === apply_filters( 'update_post_metadata', null, $post_id, '_wp_page_template', $default, $template ) ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_post_meta() cannot match the old value in its UPDATE; the meta cache is cleared below.
+				$written = $wpdb->query(
+					$wpdb->prepare(
+						"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+						maybe_serialize( $default ),
+						$post_id,
+						'_wp_page_template',
+						maybe_serialize( $template )
+					)
+				);
+				$reset = $written > 0;
+			}
+
 			wp_cache_delete( $post_id, 'post_meta' );
-			$reset = $written > 0;
 
 			if ( $reset ) {
 				wp_cache_set_posts_last_changed();
