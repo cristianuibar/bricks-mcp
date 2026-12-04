@@ -223,6 +223,29 @@ PHP;
 	}
 
 	/**
+	 * A setup that outlives its request's timeout fails the case, and its folder and owner marker do not stay behind.
+	 *
+	 * The setup stalls between making the folder and writing its marker for longer than TIMEOUT,
+	 * so the cleanup comes while the folder has no marker yet.
+	 */
+	public function test_setup_that_outlives_its_timeout_leaves_no_private_tmp(): void {
+		$dir      = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
+		$reported = null;
+
+		try {
+			try {
+				$this->make_private_tmp( $dir, false, self::TIMEOUT + 1 );
+			} catch ( AssertionFailedError $failure ) {
+				$reported = $failure->getMessage();
+			}
+			$this->assertStringStartsWith( self::SERVER . ' did not answer.', (string) $reported );
+			$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $dir, true ) . ";\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The setup left its private /tmp folder after the cleanup.' );
+		} finally {
+			$this->remove_private_tmp( $dir );
+		}
+	}
+
+	/**
 	 * A denied log that is a symlink to a served file under the web root fails the configured check at the file's URL.
 	 *
 	 * The link sits in the denied logs folder and points to a fresh folder of the checkout that
@@ -652,20 +675,23 @@ PHP;
 	 * The page deletes itself before running the code, like the probe, so it runs once and a
 	 * run stopped while the server runs it leaves nothing in the checkout.
 	 *
+	 * @param string $before Code the page runs before it deletes itself.
 	 * @return string Its path in the checkout.
 	 */
-	private function write_page( string $code ): string {
+	private function write_page( string $code, string $before = '' ): string {
 		$page = 'bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) . '.php';
-		file_put_contents( dirname( __DIR__, 2 ) . '/' . $page, "<?php\nif ( ! @unlink( __FILE__ ) ) {\n\thttp_response_code( 500 );\n\texit( 'The page could not delete itself.' );\n}\n{$code}\n" );
+		file_put_contents( dirname( __DIR__, 2 ) . '/' . $page, "<?php\n{$before}if ( ! @unlink( __FILE__ ) ) {\n\thttp_response_code( 500 );\n\texit( 'The page could not delete itself.' );\n}\n{$code}\n" );
 
 		return $page;
 	}
 
 	/**
 	 * Runs PHP code on a site's web server and returns what it prints.
+	 *
+	 * @param string $before Code the page runs before it deletes itself.
 	 */
-	private function run_on_server( string $server, string $code, bool $lose_response = false ): string {
-		$page = $this->write_page( $code );
+	private function run_on_server( string $server, string $code, bool $lose_response = false, string $before = '' ): string {
+		$page = $this->write_page( $code, $before );
 		$file = dirname( __DIR__, 2 ) . '/' . $page;
 
 		try {
@@ -701,16 +727,26 @@ PHP;
 		}
 	}
 
-	private function make_private_tmp( string $dir = '', bool $lose_response = false ): string {
+	/**
+	 * Makes a private /tmp folder on the tests site with an owner marker, and removes it again when the setup fails.
+	 *
+	 * The setup and its cleanup hold a lock on /tmp, the setup from before it deletes its page.
+	 * So a cleanup sent after the setup's request gave up waits for a setup that started to
+	 * finish, and finds its marker; a setup whose page the request removed first never runs.
+	 *
+	 * @param int $stall Seconds the setup waits between making the folder and writing its owner marker.
+	 */
+	private function make_private_tmp( string $dir = '', bool $lose_response = false, int $stall = 0 ): string {
 		$dir   = '' === $dir ? '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) ) : $dir;
 		$path  = var_export( $dir, true );
 		$owner = var_export( bin2hex( random_bytes( 16 ) ), true );
+		$lock  = "\$lock = fopen( dirname( {$path} ), 'rb' );\nif ( ! \$lock || ! flock( \$lock, LOCK_EX ) ) {\n\thttp_response_code( 500 );\n\texit( 'The page could not lock /tmp.' );\n}\n";
 
 		try {
-			$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( ! @mkdir( \$dir, 0700 ) ) {\n\texit( 'refused' );\n}\nif ( false === file_put_contents( \$dir . '/owner', {$owner} ) ) {\n\t@unlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n\texit( 'refused' );\n}\nexit( 'ready' );", $lose_response ) ), "Could not create {$dir} on the tests site." );
+			$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( ! @mkdir( \$dir, 0700 ) ) {\n\texit( 'refused' );\n}\nsleep( {$stall} );\nif ( false === file_put_contents( \$dir . '/owner', {$owner} ) ) {\n\t@unlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n\texit( 'refused' );\n}\nexit( 'ready' );", $lose_response, $lock ) ), "Could not create {$dir} on the tests site." );
 		} catch ( \Throwable $lost ) {
 			try {
-				$this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( {$owner} === @file_get_contents( \$dir . '/owner' ) ) {\n\tunlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n}" );
+				$this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( {$owner} === @file_get_contents( \$dir . '/owner' ) ) {\n\tunlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n}", false, $lock );
 			} finally {
 				throw $lost;
 			}
