@@ -772,6 +772,29 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A stale url.ariaLabel of an image that links to its media file, which Bricks renders only for link "url", named the image and links pointing to it (#768).
+	 *
+	 * @return void
+	 */
+	public function test_url_aria_label_of_an_image_not_linked_to_its_url_names_nothing(): void {
+		$url = [
+			'type'      => 'external',
+			'url'       => 'https://partner.example',
+			'ariaLabel' => 'Partner',
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'img001', 'image', [ 'link' => 'media', 'url' => $url ] ),
+				$this->element( 'img002', 'image', [ 'link' => 'url', 'url' => $url ] ),
+				$this->element( 'icon01', 'icon', [ 'link' => [ 'url' => '/partner/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img001' ] ] ] ),
+				$this->element( 'icon02', 'icon', [ 'link' => [ 'url' => '/partner/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img002' ] ] ] ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'img001', 'icon01' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * An icon whose aria-labelledby points to a rich-text element named only by the alt text of an image in its HTML was reported without a name (#698).
 	 *
 	 * @return void

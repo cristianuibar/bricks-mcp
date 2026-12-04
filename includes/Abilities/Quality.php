@@ -1640,7 +1640,7 @@ final class Quality implements Module {
 	/**
 	 * Link settings of an element that renders a link; null when it renders none.
 	 *
-	 * An image stores the link target in link (lightbox, media, attachment or url) and the URL in url.
+	 * An image stores the link target in link (lightbox, media, attachment or url) and the URL in url, which it renders only for link "url".
 	 *
 	 * @param string               $name     Element type.
 	 * @param array<string, mixed> $settings Element settings.
@@ -1652,7 +1652,7 @@ final class Quality implements Module {
 		}
 
 		if ( 'image' === $name ) {
-			return is_string( $settings['link'] ?? null ) && '' !== $settings['link'] ? ( is_array( $settings['url'] ?? null ) ? $settings['url'] : [] ) : null;
+			return is_string( $settings['link'] ?? null ) && '' !== $settings['link'] ? ( 'url' === $settings['link'] && is_array( $settings['url'] ?? null ) ? $settings['url'] : [] ) : null;
 		}
 
 		return is_array( $settings['link'] ?? null ) && [] !== $settings['link'] ? $settings['link'] : null;
