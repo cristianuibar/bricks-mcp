@@ -724,11 +724,22 @@ final class QualityTest extends TestCase {
 			wp_register_ability( $name, $args );
 		}
 		$guide = wp_get_ability( 'bricks-mcp/get-guide' )->execute();
+		// The same bullet wrapped before and inside the repair sentence renders the same and must pass too (#751).
+		$wrapped = str_replace(
+			[ ' When an `aria-labelledby` decides the name', ' remove the `aria-labelledby` entry' ],
+			[ "\n  When an `aria-labelledby` decides the name", " remove the\n  `aria-labelledby` entry" ],
+			$guide,
+			$count
+		);
 
 		// link.ariaLabel alone keeps the warning; with the aria-labelledby entry removed it clears.
 		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $this->diagnose() ) );
-		$this->assertSame( 1, preg_match( '/^- `link_without_accessible_name`.*$/m', $guide, $entry ) );
-		$this->assertMatchesRegularExpression( '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/', $entry[0] );
+		foreach ( [ $guide, $wrapped ] as $text ) {
+			// The whole bullet up to the next one or a blank line, joined, so a wrapped line cannot hide the repair sentence.
+			$this->assertSame( 1, preg_match( '/^- `link_without_accessible_name`.*?(?=\n- |\n\s*\n|\z)/ms', $text, $entry ) );
+			$this->assertMatchesRegularExpression( '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/', (string) preg_replace( '/\s+/', ' ', $entry[0] ) );
+		}
+		$this->assertSame( 2, $count );
 	}
 
 	/**
