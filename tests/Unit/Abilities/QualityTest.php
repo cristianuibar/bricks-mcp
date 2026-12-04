@@ -1149,6 +1149,34 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * In text HTML that could not be parsed, a tag shown as text, such as &lt;u id="q&amp;a"&gt;, let a button to #q&a pass, as entities were decoded before the id was matched (#780).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_only_escaped_html_examples_in_unparsed_html_is_still_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<code>&lt;u id="q&amp;a"&gt;</code><pre>&lt;h2 id=&quot;faq&quot;&gt;&lt;a name=&quot;team&quot;&gt;</pre><p>Set id="plans" on the section.</p><b title="a > b" id="q&amp;b"></b><a name="news"></a>' ] ),
+				$this->element( 'btn100', 'button', $link( '#q&a' ) ),
+				$this->element( 'btn101', 'button', $link( '#faq' ) ),
+				$this->element( 'btn102', 'button', $link( '#team' ) ),
+				$this->element( 'btn103', 'button', $link( '#plans' ) ),
+				$this->element( 'btn104', 'button', $link( '#q&b' ) ),
+				$this->element( 'btn105', 'button', $link( '#news' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn100', 'btn101', 'btn102', 'btn103' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A button to #faq passed when its only matching heading was inside a template element, whose content the browser never renders (#738).
 	 *
 	 * @return void

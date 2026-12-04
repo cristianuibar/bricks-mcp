@@ -1188,18 +1188,12 @@ final class Quality implements Module {
 		}
 
 		// Text HTML that could not be parsed may hold the target, so a fragment that is a whole id value in it is not reported; data-id, id="faq-old", id="faq " or id="FAQ" does not hold #faq.
-		// Attribute names are case-insensitive, but the browser matches the value case-sensitively, so only the value turns case-sensitivity back on.
-		$quoted = '(?-i:' . preg_quote( $fragment, '/' ) . ')';
-		$target = '/(?<![\w-])id\s*=\s*(?:(["\'])' . $quoted . '(?:\1|\z)|' . $quoted . '(?=[\s>]|\z))/i';
-
-		if ( [] !== array_filter( $labels['unchecked'] ?? [], static fn( string $html ): bool => 1 === preg_match( $target, html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) ) {
+		if ( [] !== array_filter( $labels['unchecked'] ?? [], fn( string $html ): bool => $this->unparsed_holds( $html, $fragment, 'id' ) ) ) {
 			return [];
 		}
 
 		// Without a matching id the browser scrolls to the first <a> whose name is the fragment, as in <a name="faq.v2"></a>; input name="faq" or data-name="faq" is no target.
-		$named = '/<a(?=[\s\/])[^>]*?(?<![\w-])name\s*=\s*(?:(["\'])' . $quoted . '(?:\1|\z)|' . $quoted . '(?=[\s>]|\z))/i';
-
-		if ( array_key_exists( $fragment, $labels['names'] ?? [] ) || [] !== array_filter( $labels['uncheckedNames'] ?? [], static fn( string $html ): bool => 1 === preg_match( $named, html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) ) {
+		if ( array_key_exists( $fragment, $labels['names'] ?? [] ) || [] !== array_filter( $labels['uncheckedNames'] ?? [], fn( string $html ): bool => $this->unparsed_holds( $html, $fragment, 'name', 'a' ) ) ) {
 			return [];
 		}
 
@@ -1215,6 +1209,49 @@ final class Quality implements Module {
 				sprintf( 'Call bricks/update-element for %1$s and set %2$s.url to "#" plus the _cssId of the target element when it has one, for example "#pricing", else to "#brxe-" plus its element id. Send the complete current %2$s with the change.', $id, $setting )
 			),
 		];
+	}
+
+	/**
+	 * Whether a tag in text HTML that could not be parsed has the attribute with exactly this value, after decoding its entities as the browser does.
+	 *
+	 * Only real tags count, so a tag shown as text, such as &lt;h2 id="faq"&gt;, or id="faq" in plain text holds no target. A quote left open runs to the end of the HTML,
+	 * and HTML too large to scan may hold the value. The tag and attribute names match case-insensitively; a tag that repeats the attribute keeps the first, like the browser.
+	 *
+	 * @param string $html      Stored text setting.
+	 * @param string $value     Attribute value.
+	 * @param string $attribute Attribute name.
+	 * @param string $tag       Tag name the attribute must be on; any tag when empty.
+	 * @return bool
+	 */
+	private function unparsed_holds( string $html, string $value, string $attribute, string $tag = '' ): bool {
+		$pair = '([^\s\/>=][^\s\/>=]*+)(?:\s*+=\s*+(?:"([^"]*+)(?:"|\z)|\'([^\']*+)(?:\'|\z)|([^\s>]*+)))?+';
+
+		// Every tag is read, so a tag inside the quoted value of another is skipped with it.
+		if ( false === preg_match_all( '/<([A-Za-z][^\s\/>]*+)((?:[\s\/]++|' . $pair . ')*+)/', $html, $tags, PREG_SET_ORDER ) ) {
+			return true;
+		}
+
+		foreach ( $tags as $found_tag ) {
+			if ( '' !== $tag && 0 !== strcasecmp( $found_tag[1], $tag ) ) {
+				continue;
+			}
+
+			if ( false === preg_match_all( '/' . $pair . '/', $found_tag[2], $pairs, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL ) ) {
+				return true;
+			}
+
+			foreach ( $pairs as $found ) {
+				if ( 0 === strcasecmp( $found[1], $attribute ) ) {
+					if ( html_entity_decode( $found[2] ?? $found[3] ?? $found[4] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8' ) === $value ) {
+						return true;
+					}
+
+					break;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
