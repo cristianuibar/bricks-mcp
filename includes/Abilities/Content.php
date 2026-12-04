@@ -252,7 +252,7 @@ final class Content implements Module {
 
 		return [
 			'label'               => __( 'Update SEO', 'bricks-mcp' ),
-			'description'         => __( 'Write SEO fields of a post or page to the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or to the Bricks page settings when none is active. Send only the fields to change; an empty or whitespace-only string clears a text or URL field, and on a supported URL field, a URL WordPress does not accept (such as a data: or javascript: URL) fails the request and changes nothing. Fields the source cannot store are listed in `unsupported` and ignored. Returns the fields before and after, and the same `warnings` as get-seo. Run get-seo first to see which fields the source supports.', 'bricks-mcp' ),
+			'description'         => __( 'Write SEO fields of a post or page to the active SEO plugin (Yoast SEO, Rank Math, SEOPress or Slim SEO), or to the Bricks page settings when none is active. Send only the fields to change; an empty or whitespace-only string clears a text or URL field, and on a supported URL field, a URL WordPress does not accept (such as a data: or javascript: URL) fails the request and changes nothing. Fields the source cannot store are listed in `unsupported` and ignored. Returns the fields before and after, the same `warnings` as get-seo, and a `post_open_in_editor` warning while the post is open in an editor, as saving that editor without reloading it can overwrite the values just written. Run get-seo first to see which fields the source supports.', 'bricks-mcp' ),
 			'category'            => self::CATEGORY,
 			'input_schema'        => [
 				'type'                 => 'object',
@@ -586,8 +586,48 @@ final class Content implements Module {
 			'unsupported' => $unsupported,
 			'before'      => $before,
 			'after'       => $this->read_seo_fields( $post_id, $source ),
-			'warnings'    => $this->seo_output_warnings( $post_id ),
+			'warnings'    => $this->update_seo_warnings( $post_id ),
 		];
+	}
+
+	/**
+	 * The SEO output warnings, plus a warning when the post is open in an editor whose save could overwrite the values.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function update_seo_warnings( int $post_id ): array {
+		$warnings = $this->seo_output_warnings( $post_id );
+
+		if ( $this->post_open_in_editor( $post_id ) ) {
+			$warnings[] = $this->seo_warning(
+				'warning',
+				'post_open_in_editor',
+				__( 'This post is open in an editor, possibly in your own session. Saving that editor tab without reloading it can overwrite the SEO and Open Graph values just written: Yoast SEO, for one, posts its hidden Open Graph fields empty and deletes the stored values.', 'bricks-mcp' ),
+				'Reload the editor before saving it, or keep any unsaved edits elsewhere and close the tab without saving. The edit lock can miss a suspended tab and can outlive a recently closed one.'
+			);
+		}
+
+		return $warnings;
+	}
+
+	/**
+	 * Whether a post holds an active edit lock, the current user's lock included.
+	 *
+	 * WordPress' wp_check_post_lock() skips the current user's lock, so `_edit_lock` (`time:user`) is read directly. A malformed lock is no lock.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return bool
+	 */
+	private function post_open_in_editor( int $post_id ): bool {
+		$lock = get_post_meta( $post_id, '_edit_lock', true );
+
+		if ( ! is_string( $lock ) || 1 !== preg_match( '/^(\d+):[1-9]\d*\z/', $lock, $parts ) ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress' own lock window filter.
+		return (int) $parts[1] > time() - (int) apply_filters( 'wp_check_post_lock_window', 150 );
 	}
 
 	/**

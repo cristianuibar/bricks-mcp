@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['get_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['pre_wp_load_alloptions'], $GLOBALS['_bricks_mcp_test_hooks']['pre_option_page_on_front'], $GLOBALS['_bricks_mcp_test_hooks']['alloptions'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['get_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['pre_wp_load_alloptions'], $GLOBALS['_bricks_mcp_test_hooks']['pre_option_page_on_front'], $GLOBALS['_bricks_mcp_test_hooks']['alloptions'], $GLOBALS['_bricks_mcp_test_hooks']['wp_check_post_lock_window'] );
 	}
 
 	/**
@@ -1092,6 +1092,118 @@ final class ContentTest extends TestCase {
 		);
 
 		$this->assertSame( [], $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] )['audit']['warnings'] );
+	}
+
+	/**
+	 * Edit locks, as `_edit_lock` values built from the current time, and whether update-seo warns about an open editor.
+	 *
+	 * @return array<string, array{\Closure(int): mixed, bool, int}>
+	 */
+	public static function edit_locks(): array {
+		return [
+			'active, held by the same user'  => [ static fn( int $now ): string => ( $now - 10 ) . ':1', true, 0 ],
+			'active, held by another user'   => [ static fn( int $now ): string => ( $now - 10 ) . ':7', true, 0 ],
+			'no lock'                        => [ static fn( int $now ): ?string => null, false, 0 ],
+			'expired'                        => [ static fn( int $now ): string => ( $now - 600 ) . ':7', false, 0 ],
+			'outside a filtered lock window' => [ static fn( int $now ): string => ( $now - 60 ) . ':7', false, 30 ],
+			'malformed text'                 => [ static fn( int $now ): string => 'locked', false, 0 ],
+			'empty'                          => [ static fn( int $now ): string => '', false, 0 ],
+			'no user'                        => [ static fn( int $now ): string => (string) ( $now - 10 ), false, 0 ],
+			'no time'                        => [ static fn( int $now ): string => ':7', false, 0 ],
+			'non-numeric user'               => [ static fn( int $now ): string => ( $now - 10 ) . ':admin', false, 0 ],
+			'trailing newline'               => [ static fn( int $now ): string => ( $now - 10 ) . ":7\n", false, 0 ],
+			'array'                          => [ static fn( int $now ): array => [ $now - 10, 7 ], false, 0 ],
+		];
+	}
+
+	/**
+	 * An active edit lock, the same user's too, adds a post_open_in_editor warning to update-seo; the fields are still written,
+	 * also when nothing is left to write. No lock, an expired one or a malformed one adds nothing and fails nothing.
+	 *
+	 * @param \Closure(int): mixed $lock   Builds the `_edit_lock` value, or null for none.
+	 * @param bool                 $warns  Whether the warning is expected.
+	 * @param int                  $window Lock window the wp_check_post_lock_window filter returns, 0 for the default.
+	 * @return void
+	 */
+	#[DataProvider( 'edit_locks' )]
+	public function test_update_seo_warns_while_the_post_is_open_in_an_editor( \Closure $lock, bool $warns, int $window ): void {
+		$this->fake_bricks_page_settings();
+		$value = $lock( time() );
+
+		if ( null !== $value ) {
+			update_post_meta( self::POST_ID, '_edit_lock', $value );
+		}
+
+		if ( 0 !== $window ) {
+			$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+			add_filter( 'wp_check_post_lock_window', static fn(): int => $window );
+		}
+
+		$written = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'ogTitle' => 'Roofing in Cluj' ],
+			]
+		);
+		$nothing = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [ 'canonical' => 'https://example.test/roofing' ],
+			]
+		);
+
+		$this->assertIsArray( $written );
+		$this->assertSame( [ 'ogTitle' ], $written['updated'] );
+		$this->assertSame( 'Roofing in Cluj', get_post_meta( self::POST_ID, '_bricks_page_settings', true )['sharingTitle'] );
+		$this->assertSame( 'Roofing in Cluj', $written['after']['ogTitle'] );
+		$this->assertIsArray( $nothing );
+		$this->assertSame( [], $nothing['updated'] );
+
+		if ( ! $warns ) {
+			$this->assertSame( [], $written['warnings'] );
+			$this->assertSame( [], $nothing['warnings'] );
+			return;
+		}
+
+		$this->assertSame( [ 'post_open_in_editor' ], array_column( $written['warnings'], 'type' ) );
+		$this->assertSame( [ 'severity', 'type', 'message', 'fix' ], array_keys( $written['warnings'][0] ) );
+		$this->assertSame( 'warning', $written['warnings'][0]['severity'] );
+		$this->assertStringContainsString( 'without reloading', $written['warnings'][0]['message'] );
+		$this->assertStringContainsString( 'Reload the editor', $written['warnings'][0]['fix'] );
+		$this->assertSame( $written['warnings'], $nothing['warnings'] );
+	}
+
+	/**
+	 * With Yoast active, the open-editor warning follows the existing output warnings, the Open Graph values are written,
+	 * and get-seo does not report the lock.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 *
+	 * @return void
+	 */
+	public function test_yoast_update_seo_keeps_output_warnings_next_to_the_open_editor_warning(): void {
+		eval( self::YOAST_FAKE ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- Declares a fake plugin class in this separate test process only.
+		update_post_meta( self::POST_ID, '_edit_lock', ( time() - 10 ) . ':7' );
+
+		$write = $this->call(
+			'bricks-mcp/update-seo',
+			[
+				'postId' => self::POST_ID,
+				'seo'    => [
+					'ogTitle'       => 'Roofing in Cluj',
+					'ogDescription' => 'Roof repairs across Cluj.',
+				],
+			]
+		);
+		$read  = $this->call( 'bricks-mcp/get-seo', [ 'postId' => self::POST_ID ] );
+
+		$this->assertSame( 'Roofing in Cluj', get_post_meta( self::POST_ID, '_yoast_wpseo_opengraph-title', true ) );
+		$this->assertSame( 'Roof repairs across Cluj.', get_post_meta( self::POST_ID, '_yoast_wpseo_opengraph-description', true ) );
+		$this->assertSame( [ 'bricks_seo_output', 'bricks_opengraph_output', 'post_open_in_editor' ], array_column( $write['warnings'], 'type' ) );
+		$this->assertSame( [ 'bricks_seo_output', 'bricks_opengraph_output' ], array_column( $read['audit']['warnings'], 'type' ) );
 	}
 
 	/**

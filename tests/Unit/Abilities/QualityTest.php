@@ -10,8 +10,10 @@ declare(strict_types=1);
 
 namespace BricksMCP\Tests\Unit\Abilities;
 
+use BricksMCP\Abilities\Builder;
 use BricksMCP\Abilities\Guide;
 use BricksMCP\Abilities\Quality;
+use BricksMCP\Tests\Support\BuilderDatabase;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -415,30 +417,35 @@ final class QualityTest extends TestCase {
 	/**
 	 * Every image loaded its attachment's alt text to see whether it names an aria-labelledby, even when nothing points to it (#687).
 	 *
+	 * A page no aria-labelledby points into reads no attachment meta at all, so loading every image's attachment in one bulk query fails too (#746).
+	 *
 	 * @return void
 	 */
 	public function test_unreferenced_images_read_no_attachment_meta(): void {
-		$elements = [];
+		$images = [];
 
 		for ( $attachment = 100; $attachment < 200; $attachment++ ) {
 			bricks_mcp_test_add_post( [ 'ID' => $attachment, 'post_type' => 'attachment' ], [ '_wp_attachment_image_alt' => 'Partner logo' ] );
-			$elements[] = $this->element( 'img' . $attachment, 'image', [ 'image' => [ 'id' => $attachment ] ] );
+			$images[] = $this->element( 'img' . $attachment, 'image', [ 'image' => [ 'id' => $attachment ] ] );
 		}
 
-		$elements[] = $this->element( 'icon01', 'icon', [ 'link' => [ 'type' => 'external', 'url' => '/contul-meu/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img100' ] ] ] );
+		$icon    = $this->element( 'icon01', 'icon', [ 'link' => [ 'type' => 'external', 'url' => '/contul-meu/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img100' ] ] ] );
+		$queries = function ( array $elements ): array {
+			$this->fake_elements( $elements );
+			$GLOBALS['_bricks_mcp_test_post_meta_cache']   = [];
+			$GLOBALS['_bricks_mcp_test_post_meta_queries'] = 0;
 
-		$this->fake_elements( $elements );
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$report                                      = $this->diagnose();
-		$queries                                     = $GLOBALS['_bricks_mcp_test_post_meta_queries'];
+			return [ $this->diagnose(), $GLOBALS['_bricks_mcp_test_post_meta_queries'] ];
+		};
 
-		$GLOBALS['_bricks_mcp_test_post_meta_cache']   = [];
-		$GLOBALS['_bricks_mcp_test_post_meta_queries'] = 0;
-		$this->fake_elements( [] );
-		$this->diagnose();
+		[ , $baseline ]             = $queries( [] );
+		[ $unreferenced, $no_refs ] = $queries( $images );
+		[ $referenced, $one_ref ]   = $queries( array_merge( $images, [ $icon ] ) );
 
-		$this->assertSame( [], $this->ids_by_type( $report ) );
-		$this->assertSame( 1, $queries - $GLOBALS['_bricks_mcp_test_post_meta_queries'] );
+		$this->assertSame( [], $this->ids_by_type( $unreferenced ) );
+		$this->assertSame( 0, $no_refs - $baseline );
+		$this->assertSame( [], $this->ids_by_type( $referenced ) );
+		$this->assertSame( 1, $one_ref - $baseline );
 	}
 
 	/**
@@ -460,6 +467,36 @@ final class QualityTest extends TestCase {
 		);
 
 		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * An unlinked image with alt text and an array-valued aria-labelledby raised an "Array to string conversion" warning on every diagnosis (#745).
+	 *
+	 * @return void
+	 */
+	public function test_array_valued_labelledby_raises_no_warning(): void {
+		$this->fake_elements(
+			[
+				$this->element( 'img001', 'image', [ 'altText' => 'Partner logo', '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => [ 'caption' ] ] ] ] ),
+			]
+		);
+
+		$warnings = [];
+		set_error_handler(
+			static function ( int $errno, string $message ) use ( &$warnings ): bool {
+				$warnings[] = $message;
+				return true;
+			}
+		);
+
+		try {
+			$report = $this->diagnose();
+		} finally {
+			restore_error_handler();
+		}
+
+		$this->assertSame( [], $warnings );
+		$this->assertSame( [], $this->ids_by_type( $report ) );
 	}
 
 	/**
@@ -556,8 +593,105 @@ final class QualityTest extends TestCase {
 		$this->assertStringContainsString( 'bricks/update-element for img001, remove the aria-labelledby entry from _attributes and set url.ariaLabel', $fixes['img001'] );
 		$this->assertStringContainsString( 'Send the complete current _attributes and url.', $fixes['img001'] );
 		$this->assertStringContainsString( 'bricks/update-element for icon02 and set link.ariaLabel', $fixes['icon02'] );
-		$this->assertStringContainsString( 'points to text HTML that could not be checked', $texts['icon16'] );
+		$this->assertStringContainsString( 'points to an image alt from dynamic data or text HTML that could not be checked', $texts['icon16'] );
 		$this->assertStringContainsString( 'points only to elements without text', $texts['icon13'] );
+	}
+
+	/**
+	 * link.ariaLabel cleared the warning of an icon whose aria-labelledby points to an empty caption that an &Tab; before its id,
+	 * an encoded id in HTML that could not be parsed, or a child hidden by a style attribute kept from being seen (#714).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_an_empty_caption_behind_an_entity_or_a_style_attribute_keeps_the_warning(): void {
+		$labelled = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type'      => 'external',
+					'url'       => '/contul-meu/',
+					'ariaLabel' => 'My account',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$styled   = $this->element( 'cap003', 'div', [ '_cssId' => 'style-caption' ] );
+		$shown    = $this->element( 'cap004', 'div', [ '_cssId' => 'shown-caption' ] );
+
+		$styled['children'] = [ 'txt003' ];
+		$shown['children']  = [ 'txt004' ];
+		$this->fake_elements(
+			[
+				$this->element( 'cap001', 'text', [ 'text' => '<p><span data-note=&Tab; id=tab-caption></span><span data-note=&Tab; id=tab-named>Contul meu</span></p>' ] ),
+				$this->element( 'cap002', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span id="entity&#45;caption"></span>' ] ),
+				$styled,
+				$this->element( 'txt003', 'text-basic', [ 'text' => '★', '_attributes' => [ [ 'name' => 'style', 'value' => 'color: red; display:none' ] ] ] ),
+				$shown,
+				$this->element( 'txt004', 'text-basic', [ 'text' => 'Contul meu', '_attributes' => [ [ 'name' => 'style', 'value' => 'display: block' ] ] ] ),
+				$labelled( 'icon01', 'tab-caption' ),
+				$labelled( 'icon02', 'tab-named' ),
+				$labelled( 'icon03', 'entity-caption' ),
+				$labelled( 'icon04', 'style-caption' ),
+				$labelled( 'icon05', 'shown-caption' ),
+			]
+		);
+
+		$report = $this->diagnose();
+		$texts  = array_column( $report['issues'], 'message', 'elementId' );
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon03', 'icon04' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'points only to elements without text', $texts['icon01'] );
+		$this->assertStringContainsString( 'points to an image alt from dynamic data or text HTML that could not be checked', $texts['icon03'] );
+		$this->assertStringContainsString( 'points only to elements without text', $texts['icon04'] );
+	}
+
+	/**
+	 * A caption holding only a dynamic featured image counted its unknown alt as a name and cleared the icon warning (#705).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_a_dynamic_image_without_alt_text_is_not_a_confirmed_name(): void {
+		$labelled = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type'      => 'external',
+					'url'       => '/contul-meu/',
+					'ariaLabel' => 'My account',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$featured = $this->element( 'cap001', 'div', [ '_cssId' => 'featured-caption' ] );
+		$alt      = $this->element( 'cap002', 'div', [ '_cssId' => 'alt-caption' ] );
+
+		$featured['children'] = [ 'img001' ];
+		$alt['children']      = [ 'img002' ];
+		$this->fake_elements(
+			[
+				$featured,
+				$this->element( 'img001', 'image', [ 'image' => [ 'useDynamicData' => '{featured_image}' ] ] ),
+				$alt,
+				$this->element(
+					'img002',
+					'image',
+					[
+						'image'   => [ 'useDynamicData' => '{featured_image}' ],
+						'altText' => 'Contul meu',
+					]
+				),
+				$labelled( 'icon01', 'featured-caption' ),
+				$labelled( 'icon02', 'alt-caption' ),
+			]
+		);
+
+		$report = $this->diagnose();
+		$texts  = array_column( $report['issues'], 'message', 'elementId' );
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'points to an image alt from dynamic data or text HTML that could not be checked', $texts['icon01'] );
 	}
 
 	/**
@@ -590,11 +724,20 @@ final class QualityTest extends TestCase {
 			wp_register_ability( $name, $args );
 		}
 		$guide = wp_get_ability( 'bricks-mcp/get-guide' )->execute();
+		// The whole bullet up to the next one or a blank line, joined, so a wrapped line cannot hide the repair sentence.
+		$bullet = '/^- `link_without_accessible_name`.*?(?=\n- |\n\s*\n|\z)/ms';
+		$repair = '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/';
 
 		// link.ariaLabel alone keeps the warning; with the aria-labelledby entry removed it clears.
 		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $this->diagnose() ) );
-		$this->assertSame( 1, preg_match( '/^- `link_without_accessible_name`.*$/m', $guide, $entry ) );
-		$this->assertMatchesRegularExpression( '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/', $entry[0] );
+		$this->assertSame( 1, preg_match( $bullet, $guide, $entry ) );
+		$line = (string) preg_replace( '/\s+/', ' ', $entry[0] );
+		$this->assertMatchesRegularExpression( $repair, $line );
+		// The same bullet rewrapped after its marker at every space, or at 78 columns, renders the same and must pass too (#751).
+		foreach ( [ 1, 78 ] as $width ) {
+			$this->assertSame( 1, preg_match( $bullet, str_replace( $entry[0], '- ' . wordwrap( substr( $line, 2 ), $width, "\n  " ), $guide ), $wrapped ) );
+			$this->assertMatchesRegularExpression( $repair, (string) preg_replace( '/\s+/', ' ', $wrapped[0] ), "Wrapped at $width columns." );
+		}
 	}
 
 	/**
@@ -626,6 +769,189 @@ final class QualityTest extends TestCase {
 		);
 
 		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03', 'icon06' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * A stale url.ariaLabel of an image that links to its media file, which Bricks renders only for link "url", named the image and links pointing to it (#768).
+	 *
+	 * @return void
+	 */
+	public function test_url_aria_label_of_an_image_not_linked_to_its_url_names_nothing(): void {
+		$url = [
+			'type'      => 'external',
+			'url'       => 'https://partner.example',
+			'ariaLabel' => 'Partner',
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'img001', 'image', [ 'link' => 'media', 'url' => $url ] ),
+				$this->element( 'img002', 'image', [ 'link' => 'url', 'url' => $url ] ),
+				$this->element( 'icon01', 'icon', [ 'link' => [ 'url' => '/partner/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img001' ] ] ] ),
+				$this->element( 'icon02', 'icon', [ 'link' => [ 'url' => '/partner/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img002' ] ] ] ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'img001', 'icon01' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * An icon whose aria-labelledby points to a rich-text element named only by the alt text of an image in its HTML was reported without a name (#698).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_rich_text_named_by_a_descendant_image_alt_names_the_link(): void {
+		$icon = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$this->fake_elements(
+			[
+				$this->element( 'txt001', 'text', [ 'text' => '<p><img alt="My account" src="account.svg"></p>' ] ),
+				$this->element( 'txt002', 'text', [ 'text' => '<p><input type="image" alt="My account" src="account.svg"></p>' ] ),
+				$this->element( 'txt003', 'text', [ 'text' => '<p><input type="text" alt="My account"></p>' ] ),
+				$icon( 'icon01', 'brxe-txt001' ),
+				$icon( 'icon02', 'brxe-txt002' ),
+				$icon( 'icon03', 'brxe-txt003' ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * An icon whose aria-labelledby points to a button named by link.ariaLabel, or to a logo named by logoText, was reported without a name (#693).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_a_link_named_by_aria_label_or_a_logo_text_names_the_link(): void {
+		$icon = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$this->fake_elements(
+			[
+				$this->element(
+					'btn001',
+					'button',
+					[
+						'link' => [
+							'type'      => 'external',
+							'url'       => '/contul-meu/',
+							'ariaLabel' => 'My account',
+						],
+					]
+				),
+				$this->element( 'logo01', 'logo', [ 'logoText' => 'Shop Example' ] ),
+				$this->element( 'logo02', 'logo', [ 'logoText' => ' ' ] ),
+				$icon( 'icon01', 'brxe-btn001' ),
+				$icon( 'icon02', 'brxe-logo01' ),
+				$icon( 'icon03', 'brxe-logo02' ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * A link whose aria-labelledby points to itself was reported without a name although link.ariaLabel names it (#704).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_the_link_itself_uses_its_own_aria_label(): void {
+		$icon = fn( string $id, array $link ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => $link + [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-' . $id ] ],
+			]
+		);
+		$this->fake_elements(
+			[
+				$icon( 'icon01', [ 'ariaLabel' => 'Account' ] ),
+				$icon( 'icon02', [] ),
+			]
+		);
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * A content icon whose aria-labelledby points to a named heading in the active header was reported without a name, and one
+	 * pointing to an empty caption in the active footer passed on its ariaLabel (#700).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_resolves_ids_in_the_active_header_and_footer(): void {
+		$icon     = fn( string $id, string $ref, array $link = [] ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => $link + [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$elements = [
+			51 => [ $this->element( 'hdr001', 'heading', [ '_cssId' => 'site-title', 'text' => 'Acme' ] ) ],
+			7  => [
+				$icon( 'icon01', 'site-title' ),
+				$icon( 'icon02', 'footer-caption', [ 'ariaLabel' => 'My account' ] ),
+				$icon( 'icon03', 'missing-caption' ),
+				$this->element(
+					'btn001',
+					'button',
+					[
+						'text' => 'Contact',
+						'link' => [ 'url' => '#contact' ],
+					]
+				),
+			],
+			52 => [
+				$this->element( 'ftr001', 'text-basic', [ '_cssId' => 'footer-caption', 'text' => '' ] ),
+				$this->element( 'ftr002', 'div', [ '_cssId' => 'contact' ] ),
+			],
+		];
+		wp_register_ability( 'bricks/get-page-elements', [ 'execute_callback' => static fn( array $input ): array => [ 'elements' => $elements[ $input['postId'] ] ] ] );
+
+		foreach ( ( new Builder( BuilderDatabase::class ) )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+
+		$saved                         = [ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ];
+		BuilderDatabase::$resolved     = [
+			'header' => 51,
+			'footer' => 52,
+		];
+		BuilderDatabase::$template_ids = [];
+		BuilderDatabase::$matches      = [];
+
+		try {
+			$report = $this->diagnose();
+		} finally {
+			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ] = $saved;
+		}
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02', 'icon03' ] ], $this->ids_by_type( $report ) );
 	}
 
 	/**
@@ -766,6 +1092,91 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A heading with id="faq " let a button to #faq pass, because the inline id was trimmed, while the browser matches the id with its spaces (#737).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_an_inline_id_only_after_trimming_is_still_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => '<h2 id="faq ">Questions</h2><h3 id=" plans">Plans</h3><h4 id="team">Team</h4>' ] ),
+				$this->element( 'rtx002', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<h2 id="deep ">Deep</h2><b id=\' deep-single\'></b><i id = deep-plain ></i>' ] ),
+				$this->element( 'btn060', 'button', $link( '#faq' ) ),
+				$this->element( 'btn061', 'button', $link( '#plans' ) ),
+				$this->element( 'btn062', 'button', $link( '#team' ) ),
+				$this->element( 'btn063', 'button', $link( '#deep' ) ),
+				$this->element( 'btn064', 'button', $link( '#deep-single' ) ),
+				$this->element( 'btn065', 'button', $link( '#deep-plain' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn060', 'btn061', 'btn063', 'btn064' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * A button to #faq passed when its only matching heading was inside a template element, whose content the browser never renders (#738).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_an_id_inside_template_content_is_still_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => '<template><h2 id="faq">Questions</h2><div><TEMPLATE><p id="plans">Plans</p></TEMPLATE></div></template><h3 id="team">Team</h3>' ] ),
+				$this->element( 'btn070', 'button', $link( '#faq' ) ),
+				$this->element( 'btn071', 'button', $link( '#plans' ) ),
+				$this->element( 'btn072', 'button', $link( '#team' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn070', 'btn071' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
+	 * A button to #faq.v2 warned although rich text on the page holds <a name="faq.v2">, which the browser scrolls to when no id matches (#742).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_a_named_anchor_in_rich_text_is_not_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => '<p><a name="faq.v2"></a>Questions</p><A NAME="plans">Plans</A><template><a name="team"></a></template><input name="contact"><a name="pricing ">Pricing</a>' ] ),
+				$this->element( 'rtx002', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<a href="#x" name=\'deep\'>Deep</a><input name="map"><a data-name="news"></a>' ] ),
+				$this->element( 'btn080', 'button', $link( '#faq.v2' ) ),
+				$this->element( 'btn081', 'button', $link( '#plans' ) ),
+				$this->element( 'btn082', 'button', $link( '#team' ) ),
+				$this->element( 'btn083', 'button', $link( '#contact' ) ),
+				$this->element( 'btn084', 'button', $link( '#pricing' ) ),
+				$this->element( 'btn085', 'button', $link( '#deep' ) ),
+				$this->element( 'btn086', 'button', $link( '#map' ) ),
+				$this->element( 'btn087', 'button', $link( '#news' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn082', 'btn083', 'btn084', 'btn086', 'btn087' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A button to #faq.v2 passed with no matching id because a fragment with punctuation was skipped (#676).
 	 *
 	 * @return void
@@ -794,6 +1205,34 @@ final class QualityTest extends TestCase {
 
 		$this->assertSame( [ 'dangling_fragment' => [ 'btn030' ] ], $this->ids_by_type( $report ) );
 		$this->assertStringContainsString( 'links to "#faq.v2", but no element on this page has the id "faq.v2"', $report['issues'][0]['message'] );
+	}
+
+	/**
+	 * A button to #faq:~:text=Billing warned on a page whose Billing heading has the id faq, as the text directive was read as part of the id (#740).
+	 *
+	 * @return void
+	 */
+	public function test_text_fragment_directive_is_not_part_of_the_id(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'hdg001', 'heading', [ 'text' => 'Billing', '_cssId' => 'faq' ] ),
+				$this->element( 'btn060', 'button', $link( '#faq:~:text=Billing' ) ),
+				$this->element( 'btn061', 'button', $link( '#:~:text=Billing' ) ),
+				$this->element( 'btn062', 'button', $link( '#gone:~:text=Billing' ) ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn062' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'links to "#gone", but no element on this page has the id "gone"', $report['issues'][0]['message'] );
 	}
 
 	/**
@@ -1265,6 +1704,15 @@ final class QualityTest extends TestCase {
 		$this->assertStringContainsString( 'excerpt', $report['issues'][0]['fix'] );
 	}
 
+	public function test_shortcode_text_next_to_an_html_attribute_pattern_is_warned_without_the_pattern(): void {
+		$this->add_legacy_page( [ 'post_content' => '<form><input pattern="[0-9A-F]{6}"></form><p>[vc_row]</p>' ] );
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'legacy_fallback_shortcodes' => [ null ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( '([vc_row])', $report['issues'][0]['message'] );
+	}
+
 	/**
 	 * Legacy pages whose fallback content cannot leak.
 	 *
@@ -1276,6 +1724,9 @@ final class QualityTest extends TestCase {
 			'WordPress editor mode'     => [ [], [ '_bricks_editor_mode' => 'wordpress' ] ],
 			'only registered shortcode' => [ [ 'post_content' => '<p>[gallery ids="1"] [[vc_row]]</p>' ], [] ],
 			'only footnote numbers'     => [ [ 'post_content' => '<p>Price [1] in [2026] and [12-3]</p>' ], [] ],
+			'incomplete opening tag'    => [ [ 'post_content' => '<p>Bookings open for [March 1, April 1)</p>' ], [] ],
+			'bracket before the close'  => [ [ 'post_content' => '<p>Open [March 1, April 1) and [June 1, July 1) [1]</p>' ], [] ],
+			'HTML validation pattern'   => [ [ 'post_content' => '<p>Hex <input pattern="[0-9A-F]{6}" title="[A-Z]"></p>' ], [] ],
 		];
 	}
 

@@ -62,7 +62,7 @@ Every ability is registered with the WordPress Abilities API and marked public, 
 | Ability | What it does | Type |
 |---|---|---|
 | `bricks-mcp/get-seo` | Reads SEO fields from Yoast SEO, Rank Math, SEOPress or Slim SEO, or from Bricks page settings when none is active. Warns when the page also prints Bricks SEO or Open Graph tags, or tags from a second SEO plugin. | Read |
-| `bricks-mcp/update-seo` | Writes SEO fields to the same sources. Fields the source cannot store are reported as unsupported. Returns the same warnings as `get-seo`. | Write |
+| `bricks-mcp/update-seo` | Writes SEO fields to the same sources. Fields the source cannot store are reported as unsupported. Returns the same warnings as `get-seo`, plus `post_open_in_editor` while the post is open in an editor, whose save without a reload can overwrite the values. | Write |
 | `bricks-mcp/set-post-status` | Sets publish, draft, pending, private or future (scheduled). Publishing Bricks templates needs this, since Bricks creates them as drafts. Resets a page template the active theme does not provide to default and reports it. | Write |
 | `bricks-mcp/set-featured-image` | Sets or removes the featured image with a media library attachment. | Write |
 | `bricks-mcp/set-editor-mode` | Chooses whether Bricks or the WordPress editor renders a post. Element data is kept. | Write |
