@@ -724,25 +724,20 @@ final class QualityTest extends TestCase {
 			wp_register_ability( $name, $args );
 		}
 		$guide = wp_get_ability( 'bricks-mcp/get-guide' )->execute();
-		// The same bullet wrapped before and inside the repair sentence renders the same and must pass too (#751).
-		$wrap = fn( string $text ): string => (string) preg_replace(
-			[ '/\s+(When an `aria-labelledby` decides the name)/', '/(remove the)\s+(`aria-labelledby` entry)/' ],
-			[ "\n  $1", "$1\n  $2" ],
-			$text
-		);
-		$wrapped = $wrap( $guide );
-		// Rewrapping a guide whose bullet is already wrapped there must not leave a blank line in the bullet.
-		$rewrapped = $wrap( $wrapped );
+		// The whole bullet up to the next one or a blank line, joined, so a wrapped line cannot hide the repair sentence.
+		$bullet = '/^- `link_without_accessible_name`.*?(?=\n- |\n\s*\n|\z)/ms';
+		$repair = '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/';
 
 		// link.ariaLabel alone keeps the warning; with the aria-labelledby entry removed it clears.
 		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $this->diagnose() ) );
-		foreach ( [ $guide, $wrapped, $rewrapped ] as $text ) {
-			// The whole bullet up to the next one or a blank line, joined, so a wrapped line cannot hide the repair sentence.
-			$this->assertSame( 1, preg_match( '/^- `link_without_accessible_name`.*?(?=\n- |\n\s*\n|\z)/ms', $text, $entry ) );
-			$this->assertMatchesRegularExpression( '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/', (string) preg_replace( '/\s+/', ' ', $entry[0] ) );
+		$this->assertSame( 1, preg_match( $bullet, $guide, $entry ) );
+		$line = (string) preg_replace( '/\s+/', ' ', $entry[0] );
+		$this->assertMatchesRegularExpression( $repair, $line );
+		// The same bullet rewrapped after its marker at every space, or at 78 columns, renders the same and must pass too (#751).
+		foreach ( [ 1, 78 ] as $width ) {
+			$this->assertSame( 1, preg_match( $bullet, str_replace( $entry[0], '- ' . wordwrap( substr( $line, 2 ), $width, "\n  " ), $guide ), $wrapped ) );
+			$this->assertMatchesRegularExpression( $repair, (string) preg_replace( '/\s+/', ' ', $wrapped[0] ), "Wrapped at $width columns." );
 		}
-		$this->assertStringContainsString( "\n  When an `aria-labelledby` decides the name", $rewrapped );
-		$this->assertStringContainsString( "remove the\n  `aria-labelledby` entry", $rewrapped );
 	}
 
 	/**
