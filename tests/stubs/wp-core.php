@@ -94,16 +94,20 @@ function bricks_mcp_test_add_post( array $fields, array $meta = [] ): WP_Post {
 
 if ( ! function_exists( 'get_post' ) ) {
 	function get_post( mixed $post = null ): ?WP_Post {
-		$id     = $post instanceof WP_Post ? $post->ID : (int) $post;
-		$stored = $GLOBALS['_bricks_mcp_test_posts'][ $id ] ?? null;
+		$id = $post instanceof WP_Post ? $post->ID : (int) $post;
+		if ( isset( $GLOBALS['_bricks_mcp_test_post_cache'][ $id ] ) ) {
+			return $GLOBALS['_bricks_mcp_test_post_cache'][ $id ];
+		}
+		// Like WP_Post::get_instance(), a cache miss reads the row, so a failed query also returns null.
+		$stored = $GLOBALS['wpdb']->get_row( $GLOBALS['wpdb']->prepare( "SELECT * FROM {$GLOBALS['wpdb']->posts} WHERE ID = %d LIMIT 1", $id ) );
 		if ( ! is_array( $GLOBALS['_bricks_mcp_test_post_cache'] ?? null ) ) {
 			return $stored;
 		}
 		// Like WordPress, a cached post keeps the fields it had when first loaded in this request, even once its row is deleted.
-		if ( null === $stored && ! isset( $GLOBALS['_bricks_mcp_test_post_cache'][ $id ] ) ) {
+		if ( null === $stored ) {
 			return null;
 		}
-		$GLOBALS['_bricks_mcp_test_post_cache'][ $id ] ??= clone $stored;
+		$GLOBALS['_bricks_mcp_test_post_cache'][ $id ] = clone $stored;
 		return $GLOBALS['_bricks_mcp_test_post_cache'][ $id ];
 	}
 }
@@ -249,6 +253,9 @@ if ( ! class_exists( 'wpdb' ) ) {
 	 */
 	class wpdb {
 		/** @var string */
+		public string $posts = 'wp_posts';
+
+		/** @var string */
 		public string $postmeta = 'wp_postmeta';
 
 		/** @var string */
@@ -262,6 +269,9 @@ if ( ! class_exists( 'wpdb' ) ) {
 
 		/** @var int ID of the last inserted row. */
 		public int $insert_id = 0;
+
+		/** @var string Error of the last query, empty when it succeeded. */
+		public string $last_error = '';
 
 		/**
 		 * Insert a post meta row. The in-memory store keeps the value unserialized.
@@ -337,12 +347,18 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
-		 * Read one option or site-meta value, serialized as MySQL returns it.
+		 * Read one post, or one option or site-meta value serialized as MySQL returns it.
 		 *
 		 * @param string $query Prepared SELECT.
-		 * @return object|null Row with option_value, or null when the row is absent.
+		 * @return object|null The stored post, a row with option_value, or null when the row is absent.
 		 */
 		public function get_row( string $query ): ?object {
+			// Like wpdb::query(), each query clears the previous one's error.
+			$this->last_error = '';
+			$posts            = preg_quote( $this->posts, '/' );
+			if ( preg_match( "/^\\s*SELECT\\s+\\*\\s+FROM\\s+(?-i:{$posts})\\s+WHERE\\s+ID\\s*=\\s*(\\d+)\\s+LIMIT\\s+1\\s*$/i", $query, $matches ) ) {
+				return $GLOBALS['_bricks_mcp_test_posts'][ (int) $matches[1] ] ?? null;
+			}
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$option = preg_quote( $this->options, '/' );
 			$site   = preg_quote( $this->sitemeta, '/' );

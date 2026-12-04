@@ -1787,6 +1787,55 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A post read that fails after the update saved it is reported as an unknown status, not as a deleted post.
+	 *
+	 * @return void
+	 */
+	public function test_failed_read_after_the_update_is_not_reported_as_deleted(): void {
+		$previous = $GLOBALS['wpdb'];
+		$timeouts = new class() extends \wpdb {
+			/** @var bool */
+			public bool $failing = false;
+
+			public function get_row( string $query ): ?object {
+				$row = parent::get_row( $query );
+				if ( ! $this->failing || ! str_contains( $query, $this->posts ) ) {
+					return $row;
+				}
+				$this->last_error = 'Lost connection to MySQL server during query';
+				return null;
+			}
+		};
+		$GLOBALS['wpdb']                         = $timeouts;
+		$GLOBALS['_bricks_mcp_test_post_cache']  = [];
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_action(
+			'save_post',
+			static function () use ( $timeouts ): void {
+				$timeouts->failing = true;
+			}
+		);
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_post_unreadable', $result->get_error_code() );
+		$this->assertSame( 'The post could not be read back after its status was changed, so whether WordPress saved the new status is unknown. Re-read the post before retrying.', $result->get_error_message() );
+		$this->assertSame( [ 'status' => 500 ], $result->get_error_data() );
+		$this->assertSame( 'publish', $GLOBALS['_bricks_mcp_test_posts'][ self::POST_ID ]->post_status );
+	}
+
+	/**
 	 * With the request's post cache on, the status reported is the one saved.
 	 *
 	 * @return void

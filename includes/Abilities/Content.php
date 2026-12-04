@@ -1521,6 +1521,13 @@ final class Content implements Module {
 		$current = get_post( $post_id );
 
 		if ( null === $current ) {
+			global $wpdb;
+
+			// get_post() returns null for a failed query too, which leaves the post and its status unknown, not deleted.
+			if ( '' !== $wpdb->last_error ) {
+				return new \WP_Error( 'bricks_mcp_post_unreadable', __( 'The post could not be read back after its status was changed, so whether WordPress saved the new status is unknown. Re-read the post before retrying.', 'bricks-mcp' ), [ 'status' => 500 ] );
+			}
+
 			return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
 		}
 
