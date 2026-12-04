@@ -167,6 +167,24 @@ if ( ! function_exists( 'wp_is_post_revision' ) ) {
 	}
 }
 
+if ( ! function_exists( 'get_object_subtype' ) ) {
+	function get_object_subtype( string $object_type, int $object_id ): string {
+		// WordPress's implementation for posts: the subtype is the post type.
+		$object_subtype = 'post' === $object_type ? (string) get_post_type( $object_id ) : '';
+		return apply_filters( "get_object_subtype_{$object_type}", $object_subtype, $object_id );
+	}
+}
+
+if ( ! function_exists( 'sanitize_meta' ) ) {
+	function sanitize_meta( string $meta_key, mixed $meta_value, string $object_type, string $object_subtype = '' ): mixed {
+		// WordPress core's implementation: a subtype sanitizer, when registered, replaces the general one.
+		if ( ! empty( $object_subtype ) && has_filter( "sanitize_{$object_type}_meta_{$meta_key}_for_{$object_subtype}" ) ) {
+			return apply_filters( "sanitize_{$object_type}_meta_{$meta_key}_for_{$object_subtype}", $meta_value, $meta_key, $object_type, $object_subtype );
+		}
+		return apply_filters( "sanitize_{$object_type}_meta_{$meta_key}", $meta_value, $meta_key, $object_type );
+	}
+}
+
 if ( ! function_exists( 'update_metadata' ) ) {
 	function update_metadata( string $meta_type, int $object_id, string $meta_key, mixed $meta_value, mixed $prev_value = '' ): int|bool {
 		// WordPress unslashes meta values before storing them.
@@ -352,6 +370,10 @@ if ( ! class_exists( 'wpdb' ) ) {
 			if ( null !== $deleted ) {
 				return $deleted;
 			}
+			$updated = $this->replace_post_meta_if_unchanged( $query );
+			if ( null !== $updated ) {
+				return $updated;
+			}
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$table  = preg_quote( $this->postmeta, '/' );
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
@@ -462,6 +484,27 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
+		 * @param string $query Prepared UPDATE.
+		 * @return int|null Rows changed, 0 when the stored bytes differ, null for a different statement.
+		 */
+		protected function replace_post_meta_if_unchanged( string $query ): ?int {
+			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
+			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
+			$table  = preg_quote( $this->postmeta, '/' );
+			if ( ! preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+SET\\s+meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
+				return null;
+			}
+			$post_id  = (int) $matches[2];
+			$meta_key = stripslashes( $matches[3] );
+			$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
+			if ( ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) ) {
+				return 0;
+			}
+			$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[1] ) );
+			return 1;
+		}
+
+		/**
 		 * Delete one post meta row in one step, like one DELETE statement.
 		 *
 		 * @param int         $post_id  Post ID.
@@ -552,6 +595,8 @@ if ( ! function_exists( 'wp_update_post' ) ) {
 			}
 			update_post_meta( $post->ID, '_wp_page_template', $template );
 		}
+		// Like wp_insert_post(), save_post runs once the row and its template are saved.
+		do_action( 'save_post', $post->ID, $post, true );
 		return $post->ID;
 	}
 }

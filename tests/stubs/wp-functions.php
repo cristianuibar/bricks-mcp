@@ -504,6 +504,22 @@ if ( ! function_exists( 'add_filter' ) ) {
 	}
 }
 
+if ( ! function_exists( 'has_filter' ) ) {
+	function has_filter( string $hook_name, callable|string|array|false $callback = false, int|false $priority = false ): bool|int {
+		$callbacks = $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ] ?? [];
+		if ( false === $callback ) {
+			return array() !== array_filter( $callbacks );
+		}
+		// Like WordPress, a callback check returns the priority it is registered at, or false.
+		foreach ( $callbacks as $at => $registered ) {
+			if ( ( false === $priority || $priority === $at ) && in_array( $callback, array_column( $registered, 0 ), true ) ) {
+				return false === $priority ? $at : true;
+			}
+		}
+		return false;
+	}
+}
+
 /**
  * Run the callbacks registered for a filter in priority order, as WP_Hook does.
  *
