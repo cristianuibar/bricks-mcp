@@ -114,11 +114,6 @@ final class Content implements Module {
 
 	private const BRICKS_IMAGE_SETTING = 'sharingImage';
 
-	// The wp_posts columns besides ID, matched before a page template reset writes over the template it checked against them.
-	private const POST_COLUMNS = [ 'post_author', 'post_date', 'post_date_gmt', 'post_content', 'post_title', 'post_excerpt', 'post_status', 'comment_status', 'ping_status', 'post_password', 'post_name', 'to_ping', 'pinged', 'post_modified', 'post_modified_gmt', 'post_content_filtered', 'post_parent', 'guid', 'menu_order', 'post_type', 'post_mime_type', 'comment_count' ];
-
-	private const META_FINGERPRINT = "CONCAT( COUNT(*), ':', BIT_XOR( CAST( CONV( LEFT( MD5( CONCAT_WS( 0x00, meta_id, CAST( meta_key AS BINARY ), CAST( meta_value AS BINARY ) ) ), 16 ), 16, 10 ) AS UNSIGNED ) ) )";
-
 	private const TEMPLATE_RESET_ATTEMPTS = 3;
 
 	private const SEO_PLUGIN_NAMES = [
@@ -1218,86 +1213,234 @@ final class Content implements Module {
 	}
 
 	/**
-	 * Update a post meta row only while it still holds the given value and the post is still stored as given.
+	 * Check the post's page template against the theme this request loaded and reset one it lacks to default, in one transaction.
 	 *
-	 * WordPress's update_metadata() matches a previous value with the column's collation, which would overwrite a save that
-	 * only changed letter case or trailing spaces, so the value is compared as bytes, as in delete_post_meta_if_unchanged().
-	 * Every column of the post row is matched as bytes in the same UPDATE, as a value
-	 * checked against the post may be valid for the post a newer save stored, such as one with another status or parent.
-	 *
-	 * @param \WP_Post $post      Post as read when the value was checked.
-	 * @param string[] $snapshot  post_meta_snapshot() of the post the value was checked against.
-	 * @param string   $meta_key  Meta key.
-	 * @param mixed    $value     Value read before the update.
-	 * @param mixed    $new_value Value to store.
-	 * @return bool Whether a row changed; false when the row is gone, a newer save kept it or changed the post, its meta or the active theme, or a filter or the database refused the UPDATE.
+	 * @param int  $post_id   Post ID.
+	 * @param bool $may_write Whether an invalid template may be written; false reports it failed.
+	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, reset, failed, vetoed, retry or unknown.
+	 * @throws \Throwable A template callback's error, after the transaction is rolled back.
 	 */
-	private function update_post_meta_if_unchanged( \WP_Post $post, array $snapshot, string $meta_key, mixed $value, mixed $new_value ): bool {
+	private function reset_page_template( int $post_id, bool $may_write ): array|\WP_Error {
 		global $wpdb;
 
-		$post_id = (int) $post->ID;
+		$errors = count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? [] ) );
+		$tables = [ $wpdb->posts, $wpdb->postmeta, $wpdb->terms, $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->options ];
 
-		$bytes = static fn( string $column ): string => "CAST( CONVERT( {$column} USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )";
-		$where = [ 'pm.post_id = %d', 'pm.meta_key = %s', $bytes( 'pm.meta_value' ) ];
-		$args  = [ maybe_serialize( $new_value ), $post_id, $meta_key, maybe_serialize( $value ) ];
-
-		foreach ( self::POST_COLUMNS as $column ) {
-			$where[] = $bytes( "p.{$column}" );
-			$args[]  = (string) $post->$column;
+		if ( method_exists( $wpdb, 'send_reads_to_masters' ) ) {
+			$wpdb->send_reads_to_masters();
 		}
 
-		$where[] = '( SELECT fingerprint FROM ( SELECT ' . self::META_FINGERPRINT . " AS fingerprint FROM {$wpdb->postmeta} WHERE post_id = %d ) AS meta ) = %s";
-		$args[]  = $post_id;
-		$args[]  = $snapshot['fingerprint'];
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- transaction control and the storage engine, which WordPress does not cache.
+		$token = bin2hex( random_bytes( 16 ) );
+		// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the six table names are spread into the six placeholders.
+		$innodb = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ENGINE = 'InnoDB' AND TABLE_NAME IN ( %s, %s, %s, %s, %s, %s )", ...$tables ) );
 
-		foreach ( [ 'stylesheet', 'template' ] as $option ) {
-			$where[] = $bytes( "( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s )" );
-			$args[]  = $option;
-			$args[]  = $snapshot[ $option ];
+		$wpdb->query( $wpdb->prepare( 'SET @bricks_mcp_template_reset = %s', $token ) );
+
+		if ( count( $tables ) !== $innodb || false === $wpdb->query( 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE' ) ) {
+			$post = get_post( $post_id );
+
+			if ( null === $post ) {
+				return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
+			}
+
+			$template = (string) get_page_template_slug( $post );
+
+			return [
+				'status'   => $post->post_status,
+				'template' => $template,
+				'outcome'  => '' === $template || isset( wp_get_theme()->get_page_templates( $post )[ $template ] ) ? 'kept' : 'failed',
+			];
 		}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- update_metadata() cannot match the value as bytes; the columns are the fixed POST_COLUMNS and every value is a placeholder; the meta cache is cleared below.
-		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} AS pm INNER JOIN {$wpdb->posts} AS p ON p.ID = pm.post_id SET pm.meta_value = %s WHERE " . implode( ' AND ', $where ), ...$args ) );
-		wp_cache_delete( $post_id, 'post_meta' );
-		if ( $updated > 0 ) {
+		$wpdb->query( 'START TRANSACTION' );
+		$wpdb->query( 'SAVEPOINT bricks_mcp_template_reset' );
+
+		try {
+			$result = $this->locked_page_template_reset( $post_id, $token, $may_write, static fn(): bool => count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? [] ) ) !== $errors );
+		} catch ( \Throwable $error ) {
+			$wpdb->query( 'ROLLBACK' );
+			throw $error;
+		}
+
+		$committed = false !== $wpdb->query( 'COMMIT' ) && $token === $wpdb->get_var( 'SELECT @bricks_mcp_template_reset' );
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+		if ( ! is_wp_error( $result ) && 'written' === $result['outcome'] ) {
+			$result['outcome'] = $committed ? 'reset' : 'unknown';
+			wp_cache_delete( $post_id, 'post_meta' );
 			wp_cache_set_posts_last_changed();
 		}
 
-		return $updated > 0;
+		return $result;
 	}
 
 	/**
-	 * Read every meta row of a post, their fingerprint and the stored active theme, and load the rows into the post's meta cache.
+	 * Inside reset_page_template()'s transaction, lock what the template check reads, check it and write the reset.
 	 *
-	 * One SELECT reads them all, so they come from one snapshot, and a check that reads the post's meta afterwards judges the
-	 * very rows the fingerprint covers, not rows another request changed and changed back in between.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return array{fingerprint: string, stylesheet: string, template: string}
+	 * @param int      $post_id   Post ID.
+	 * @param string   $token     Value of @bricks_mcp_template_reset on this connection.
+	 * @param bool     $may_write Whether an invalid template may be written.
+	 * @param callable $failed    Whether a query failed since the transaction began.
+	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, failed, vetoed, retry or written.
 	 */
-	private function post_meta_snapshot( int $post_id ): array {
+	private function locked_page_template_reset( int $post_id, string $token, bool $may_write, callable $failed ): array|\WP_Error {
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- the meta cache cannot fingerprint the stored rows; the expression is the fixed META_FINGERPRINT.
-		$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT m.meta_id, m.meta_key, m.meta_value, f.fingerprint, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS stylesheet, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS template FROM ( SELECT " . self::META_FINGERPRINT . " AS fingerprint FROM {$wpdb->postmeta} WHERE post_id = %d ) AS f LEFT JOIN {$wpdb->postmeta} AS m ON m.post_id = %d ORDER BY m.meta_id", 'stylesheet', 'template', $post_id, $post_id ) );
-		$meta = [];
+		$query = [
+			'post'  => $wpdb->prepare( "SELECT * FROM {$wpdb->posts} WHERE ID = %d", $post_id ),
+			'meta'  => $wpdb->prepare( "SELECT meta_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d ORDER BY meta_id", $post_id ),
+			'terms' => $wpdb->prepare( "SELECT t.*, tt.* FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d ORDER BY tt.term_taxonomy_id", $post_id ),
+			'theme' => $wpdb->prepare( "SELECT ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS stylesheet, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS template", 'stylesheet', 'template' ),
+		];
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- every read must lock its rows in this transaction, which the object cache cannot do; the queries are prepared above.
+		$write = static fn( object $row, string $value, string $stored ): bool => 1 === $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE meta_id = %d AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY ) AND @bricks_mcp_template_reset = %s", $value, $row->meta_id, $stored, $token ) );
 
-		// Cached as update_meta_cache() does, so get_post_meta() reads these rows.
-		foreach ( $rows as $row ) {
-			if ( null !== $row->meta_id ) {
-				$meta[ $row->meta_key ][] = $row->meta_value;
+		$read = static fn(): array => [
+			'post'  => $wpdb->get_row( $query['post'] ),
+			'meta'  => (array) $wpdb->get_results( $query['meta'] ),
+			'terms' => (array) $wpdb->get_results( $query['terms'] ),
+			'theme' => $wpdb->get_row( $query['theme'] ),
+		];
+
+		$wpdb->get_var( $query['post'] . ' FOR UPDATE' );
+		$wpdb->get_results( $query['meta'] . ' FOR UPDATE' );
+		$state = $read();
+
+		if ( $failed() || null === $state['theme'] ) {
+			return [
+				'status'   => '',
+				'template' => '',
+				'outcome'  => 'retry',
+			];
+		}
+
+		if ( null === $state['post'] ) {
+			return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
+		}
+
+		$row        = $this->page_template_row( $state['meta'] );
+		$stored     = (string) $row?->meta_value;
+		$stylesheet = (string) $state['theme']->stylesheet;
+		$parent     = (string) $state['theme']->template;
+		$loaded     = [ get_theme_root( $stylesheet ) . "/{$stylesheet}", get_theme_root( $parent ) . "/{$parent}" ] === [ $GLOBALS['wp_stylesheet_path'] ?? null, $GLOBALS['wp_template_path'] ?? null ] && get_stylesheet() === $stylesheet && get_template() === $parent && ! did_action( 'switch_theme' ) && ! wp_is_recovery_mode();
+		$result     = [
+			'status'   => (string) $state['post']->post_status,
+			'template' => '',
+			'outcome'  => 'kept',
+		];
+
+		if ( ! $loaded ) {
+			return $result;
+		}
+
+		$post   = sanitize_post( clone $state['post'], 'raw' );
+		$cached = [
+			[ $post_id, 'posts', $post ],
+			[ $post_id, 'post_meta', [] ],
+		];
+
+		foreach ( $state['meta'] as $field ) {
+			$cached[1][2][ $field->meta_key ][] = $field->meta_value;
+		}
+
+		foreach ( $state['terms'] as $term ) {
+			$cached[] = [ (int) $term->term_id, 'terms', sanitize_term( clone $term, $term->taxonomy, 'raw' ) ];
+		}
+
+		foreach ( $cached as [ $key, $group, $value ] ) {
+			wp_cache_set( $key, $value, $group );
+		}
+
+		wp_cache_set_posts_last_changed();
+		wp_cache_set_terms_last_changed();
+		$taxonomies    = get_object_taxonomies( $post->post_type );
+		$relationships = array_fill_keys( $taxonomies, [] );
+		$terms         = [] === $taxonomies ? [] : wp_get_object_terms(
+			$post_id,
+			$taxonomies,
+			[
+				'fields'                 => 'all_with_object_id',
+				'orderby'                => 'name',
+				'update_term_meta_cache' => false,
+			]
+		);
+
+		if ( is_wp_error( $terms ) ) {
+			return [ 'outcome' => 'retry' ] + $result;
+		}
+
+		foreach ( $terms as $term ) {
+			$relationships[ $term->taxonomy ][] = $term->term_id;
+		}
+
+		foreach ( $relationships as $taxonomy => $term_ids ) {
+			wp_cache_set( $post_id, $term_ids, "{$taxonomy}_relationships" );
+			$cached[] = [ $post_id, "{$taxonomy}_relationships", $term_ids ];
+		}
+
+		$now                = get_post( $post_id );
+		$template           = (string) get_page_template_slug( $now );
+		$result['template'] = $template;
+		$retry              = [ 'outcome' => 'retry' ] + $result;
+		$valid              = '' === $template || isset( wp_get_theme( $stylesheet )->get_page_templates( $now )[ $template ] );
+
+		foreach ( $cached as [ $key, $group, $value ] ) {
+			if ( maybe_serialize( wp_cache_get( $key, $group ) ) !== maybe_serialize( $value ) ) {
+				return $retry;
 			}
 		}
 
-		if ( array() !== $rows ) {
-			wp_cache_set( $post_id, $meta, 'post_meta' );
+		if ( $failed() ) {
+			return $retry;
 		}
 
-		return [
-			'fingerprint' => (string) ( $rows[0]->fingerprint ?? '' ),
-			'stylesheet'  => (string) ( $rows[0]->stylesheet ?? '' ),
-			'template'    => (string) ( $rows[0]->template ?? '' ),
-		];
+		if ( $valid ) {
+			return $result;
+		}
+
+		if ( ! $may_write || $template !== $stored ) {
+			return [ 'outcome' => 'failed' ] + $result;
+		}
+
+		$default = sanitize_meta( '_wp_page_template', 'default', 'post', get_object_subtype( 'post', $post_id ) );
+
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
+		if ( null !== apply_filters( 'update_post_metadata', null, $post_id, '_wp_page_template', $default, $stored ) ) {
+			return [ 'outcome' => 'vetoed' ] + $result;
+		}
+
+		if ( false === $wpdb->query( 'RELEASE SAVEPOINT bricks_mcp_template_reset' ) || ! $write( $row, (string) maybe_serialize( $default ), $stored ) ) {
+			return $retry;
+		}
+
+		$row->meta_value = (string) maybe_serialize( $default );
+
+		if ( maybe_serialize( $read() ) !== maybe_serialize( $state ) || $failed() ) {
+			$write( $row, $stored, $row->meta_value );
+			return $retry;
+		}
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+
+		$result['outcome'] = 'written';
+
+		return $result;
+	}
+
+	/**
+	 * The first _wp_page_template row among a post's meta rows, which get_page_template_slug() reads.
+	 *
+	 * @param object[] $rows Meta rows with meta_key.
+	 * @return object|null
+	 */
+	private function page_template_row( array $rows ): ?object {
+		foreach ( $rows as $row ) {
+			if ( '_wp_page_template' === $row->meta_key ) {
+				return $row;
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -1589,44 +1732,27 @@ final class Content implements Module {
 			);
 		}
 
-		$attempts  = 0;
-		$reset     = false;
-		$candidate = null;
+		$reset    = false;
+		$template = '';
+		$vetoed   = false;
 
-		// A theme may offer a template only for some statuses, so look it up for the saved post and reset one it lacks to default, as the editor does.
-		while ( ! $revision ) {
-			wp_cache_delete( $post_id, 'posts' );
-			$snapshot = $this->post_meta_snapshot( $post_id );
-			$now      = get_post( $post_id );
+		for ( $attempt = 1; ! $revision; ++$attempt ) {
+			$check = $this->reset_page_template( $post_id, ! $vetoed );
 
-			if ( null === $now ) {
-				return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
+			if ( is_wp_error( $check ) ) {
+				return $check;
 			}
 
-			$stored   = $now->post_status;
-			$template = (string) get_page_template_slug( $now );
+			$stored   = '' === $check['status'] ? $stored : $check['status'];
+			$reset    = 'reset' === $check['outcome'];
+			$template = '' === $check['template'] ? $template : $check['template'];
+			$vetoed   = $vetoed || 'vetoed' === $check['outcome'];
 
-			// A theme switched after this request loaded its theme cannot be checked here, so the template is left to it.
-			$switched = (string) get_option( 'stylesheet' ) !== $snapshot['stylesheet'] || (string) get_option( 'template' ) !== $snapshot['template'];
-			$keep     = $switched || '' === $template || ( null !== $candidate && $candidate !== $template ) || isset( wp_get_theme()->get_page_templates( $now )[ $template ] );
-
-			// The snapshot served the check; drop it, so a shared object cache does not keep it past a newer save.
-			wp_cache_delete( $post_id, 'post_meta' );
-
-			if ( $keep ) {
+			if ( $reset || 'kept' === $check['outcome'] ) {
 				break;
 			}
 
-			if ( null === $candidate ) {
-				$candidate = $template;
-				$default   = sanitize_meta( '_wp_page_template', 'default', 'post', get_object_subtype( 'post', $post_id ) );
-				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
-				$vetoed = null !== apply_filters( 'update_post_metadata', null, $post_id, '_wp_page_template', $default, $template );
-				continue;
-			}
-
-			// The meta write can fail, so report a template still stored and still missing from the theme instead of a reset.
-			if ( $vetoed || self::TEMPLATE_RESET_ATTEMPTS === $attempts++ ) {
+			if ( 'failed' === $check['outcome'] || ( self::TEMPLATE_RESET_ATTEMPTS <= $attempt && 'vetoed' !== $check['outcome'] ) ) {
 				return new \WP_Error(
 					'bricks_mcp_page_template_reset_failed',
 					/* translators: 1: stored post status, 2: page template file, quoted */
@@ -1637,12 +1763,6 @@ final class Content implements Module {
 						'pageTemplate' => $template,
 					]
 				);
-			}
-
-			// Write only over the stale value of the post as it was checked, so a newer save is kept.
-			if ( $this->update_post_meta_if_unchanged( $now, $snapshot, '_wp_page_template', $template, $default ) ) {
-				$reset = true;
-				break;
 			}
 		}
 

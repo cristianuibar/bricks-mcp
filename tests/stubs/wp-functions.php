@@ -206,6 +206,10 @@ if ( ! function_exists( 'wp_cache_set' ) ) {
 		if ( 'post_meta' === $group && is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ) {
 			$GLOBALS['_bricks_mcp_test_post_meta_cache'][ (int) $key ] = array_map( static fn( array $values ): mixed => maybe_unserialize( $values[0] ), $data );
 		}
+		// get_post() models the request's post cache on its own.
+		if ( 'posts' === $group && is_array( $GLOBALS['_bricks_mcp_test_post_cache'] ?? null ) && $data instanceof WP_Post ) {
+			$GLOBALS['_bricks_mcp_test_post_cache'][ (int) $key ] = clone $data;
+		}
 		return true;
 	}
 }
@@ -488,7 +492,7 @@ if ( ! function_exists( 'wp_json_encode' ) ) {
 
 if ( ! function_exists( 'did_action' ) ) {
 	function did_action( string $hook_name ): int {
-		return 0;
+		return count( array_filter( $GLOBALS['_bricks_mcp_test_actions'] ?? [], static fn( array $action ): bool => $hook_name === $action[0] ) );
 	}
 }
 

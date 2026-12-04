@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['get_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'] );
 	}
 
 	/**
@@ -1372,7 +1372,7 @@ final class ContentTest extends TestCase {
 		$previous        = $GLOBALS['wpdb'];
 		$GLOBALS['wpdb'] = new class() extends \wpdb {
 			public function query( string $query ): int|false {
-				return str_contains( $query, '_wp_page_template' ) ? false : parent::query( $query );
+				return str_starts_with( ltrim( $query ), 'UPDATE' ) ? false : parent::query( $query );
 			}
 		};
 
@@ -1397,20 +1397,19 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * A valid template another request saves between the stale-template read and the reset is kept, and no reset is reported.
+	 * A valid template another request saves while the reset runs waits for the reset and is stored after it, not overwritten.
 	 *
 	 * @return void
 	 */
 	public function test_status_change_keeps_a_page_template_corrected_meanwhile(): void {
 		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
 		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$previous                                    = $GLOBALS['wpdb'];
-		$GLOBALS['wpdb']                             = new class() extends \wpdb {
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
 			public function query( string $query ): int|false {
 				// A REST edit in another request saves a template the theme provides just before this write.
-				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
-					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_wp_page_template'] = 'landing.php';
+				if ( str_starts_with( ltrim( $query ), 'UPDATE' ) ) {
+					bricks_mcp_test_concurrently( static fn() => update_post_meta( 10, '_wp_page_template', 'landing.php' ) );
 				}
 				return parent::query( $query );
 			}
@@ -1427,6 +1426,169 @@ final class ContentTest extends TestCase {
 		} finally {
 			$GLOBALS['wpdb'] = $previous;
 		}
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'page-default.php', $result['pageTemplateReset'] );
+		$this->assertSame( 'landing.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * The template is checked against the meta the reset holds locked, so an image another request changes during the check
+	 * and changes back before the write, invalidating the shared cache each time, cannot make the check judge other meta.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_page_template_against_the_meta_it_locks(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				// REST in another request sets image 21 while the template is checked.
+				bricks_mcp_test_concurrently(
+					static function () use ( $post ): void {
+						$GLOBALS['_bricks_mcp_test_post_meta'][ $post->ID ]['_thumbnail_id'] = '21';
+						wp_cache_delete( $post->ID, 'post_meta' );
+					}
+				);
+				if ( 20 === (int) get_post_meta( $post->ID, '_thumbnail_id', true ) ) {
+					$templates['hero.php'] = 'Hero';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		update_post_meta( self::POST_ID, '_thumbnail_id', '20' );
+		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+		$this->assertSame( '21', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_thumbnail_id'] );
+	}
+
+	/**
+	 * A featured image another request saves after the check read the post waits for the reset, also when the server's
+	 * isolation level is READ COMMITTED, so it cannot make the template valid between the check and the write.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_holds_the_checked_meta_until_the_reset_is_written(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( get_post_meta( $post->ID, '_thumbnail_id', true ) ) {
+					$templates['hero.php'] = 'Hero';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			/** @var array<int, string> Featured image stored when the reset was written. */
+			public array $image_at_write = [];
+
+			public function query( string $query ): int|false {
+				// REST in another request, at READ COMMITTED, enables hero.php after the check and before the template write.
+				if ( preg_match( '/^\s*SET\s+TRANSACTION\s+ISOLATION\s+LEVEL\s+SERIALIZABLE/i', $query ) ) {
+					parent::query( 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED' );
+				}
+				if ( str_starts_with( ltrim( $query ), 'UPDATE' ) ) {
+					bricks_mcp_test_concurrently( static fn() => update_post_meta( 10, '_thumbnail_id', '20' ) );
+					$this->image_at_write[] = (string) ( $GLOBALS['_bricks_mcp_test_post_meta'][10]['_thumbnail_id'] ?? '' );
+				}
+				return parent::query( $query );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+			$image_at_write = $GLOBALS['wpdb']->image_at_write;
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'hero.php', $result['pageTemplateReset'] );
+		$this->assertSame( [ '' ], $image_at_write );
+		$this->assertSame( '20', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_thumbnail_id'] );
+	}
+
+	/**
+	 * A category another request assigned is read from the stored relationships, not from this request's older term cache.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_page_template_against_the_stored_categories(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters']                  = true;
+		$GLOBALS['_bricks_mcp_test_object_taxonomies']['page']    = [ 'category' ];
+		$GLOBALS['_bricks_mcp_test_object_terms'][ self::POST_ID ] = [ 'category' => [ 7 ] ];
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( has_term( 7, 'category', $post ) ) {
+					$templates['news.php'] = 'News';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'news.php' );
+		// This request loaded the page's categories before another request assigned News.
+		wp_cache_set( self::POST_ID, [], 'category_relationships' );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'news.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A template is kept when the stored theme is not the one whose template callbacks this request loaded, even when this
+	 * request's options already name it.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_of_a_theme_this_request_did_not_load(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
+		$GLOBALS['_bricks_mcp_test_options']['stylesheet']  = 'bricks-child';
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
 
 		$this->assertIsArray( $result );
 		$this->assertSame( 'publish', $result['status'] );
@@ -1435,20 +1597,235 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * A template corrected meanwhile only in letter case is kept, though the column's collation matches it to the stale one.
+	 * A read that fails inside the transaction, as a deadlock does after rolling it back, leaves the template unwritten.
 	 *
 	 * @return void
 	 */
-	public function test_status_change_keeps_a_case_only_template_correction(): void {
+	public function test_status_change_does_not_reset_after_a_failed_read(): void {
 		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
-		update_post_meta( self::POST_ID, '_wp_page_template', 'Landing.php' );
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$previous                                    = $GLOBALS['wpdb'];
-		$GLOBALS['wpdb']                             = new class() extends \wpdb {
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			public function get_results( ?string $query = null, string $output = 'OBJECT' ): array {
+				if ( str_contains( (string) $query, 'tr.object_id' ) ) {
+					$GLOBALS['EZSQL_ERROR'][] = [
+						'query'     => $query,
+						'error_str' => 'Deadlock found when trying to get lock; try restarting transaction',
+					];
+					return [];
+				}
+				return parent::get_results( $query, $output );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * Replace $wpdb with one whose term read fails, as a deadlock does, inside the given reset transactions (1 is the first).
+	 *
+	 * @param int[] $transactions Transactions whose term read fails.
+	 * @return \wpdb The replaced $wpdb.
+	 */
+	private function fail_term_reads_in( array $transactions ): \wpdb {
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class( $transactions ) extends \wpdb {
+			private int $transaction = 0;
+
+			/**
+			 * @param int[] $failing Transactions whose term read fails.
+			 */
+			public function __construct( private array $failing ) {}
+
 			public function query( string $query ): int|false {
-				// A REST edit in another request fixes only the letter case just before this write.
-				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
-					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_wp_page_template'] = 'landing.php';
+				if ( preg_match( '/^\s*START TRANSACTION\s*$/i', $query ) ) {
+					++$this->transaction;
+				}
+				return parent::query( $query );
+			}
+
+			public function get_results( ?string $query = null, string $output = 'OBJECT' ): array {
+				if ( str_contains( (string) $query, 'tr.object_id' ) && in_array( $this->transaction, $this->failing, true ) ) {
+					$GLOBALS['EZSQL_ERROR'][] = [
+						'query'     => $query,
+						'error_str' => 'Deadlock found when trying to get lock; try restarting transaction',
+					];
+					return [];
+				}
+				return parent::get_results( $query, $output );
+			}
+		};
+
+		return $previous;
+	}
+
+	/**
+	 * A vetoed reset is not written by a later attempt, even when the check after the veto fails to read.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_runs_the_write_hook_once_when_a_read_fails_after_its_veto(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$vetoes                                  = new \ArrayObject();
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) use ( $vetoes ) {
+				if ( '_wp_page_template' !== $meta_key ) {
+					return $check;
+				}
+				$vetoes->append( $object_id );
+				return false;
+			},
+			10,
+			3
+		);
+		$previous = $this->fail_term_reads_in( [ 2 ] );
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertCount( 1, $vetoes );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A write hook that repairs the template on the last attempt is checked once more, so the call succeeds.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_succeeds_when_a_hook_repairs_the_template_on_the_last_attempt(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) {
+				if ( '_wp_page_template' !== $meta_key ) {
+					return $check;
+				}
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['_wp_page_template'] = 'landing.php';
+				return true;
+			},
+			10,
+			3
+		);
+		$previous = $this->fail_term_reads_in( [ 1, 2 ] );
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A default template that a meta filter maps to one the theme lacks is reported as not reset, since a reset cannot change it.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_reports_a_default_template_a_meta_filter_maps_to_a_missing_one(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'default' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'get_post_metadata',
+			static fn( $check, $object_id, $meta_key ) => '_wp_page_template' === $meta_key ? [ 'missing.php' ] : $check,
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'default', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A template callback that ends the transaction, as DDL commits it implicitly, leaves the template unwritten, since the
+	 * check's locks are gone.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_does_not_reset_after_the_transaction_ended_early(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates ): array {
+				$GLOBALS['wpdb']->query( 'COMMIT' );
+				return $templates;
+			}
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A reconnect after the session token was set opens a connection without the transaction's isolation and locks, so the
+	 * reset written there matches nothing.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_does_not_reset_on_a_reconnected_connection(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			public function query( string $query ): int|false {
+				// wpdb replays a statement on a new connection, which has none of the old session's user variables.
+				if ( preg_match( '/^\s*SET\s+TRANSACTION/i', $query ) ) {
+					$this->session = [];
 				}
 				return parent::query( $query );
 			}
@@ -1466,10 +1843,260 @@ final class ContentTest extends TestCase {
 			$GLOBALS['wpdb'] = $previous;
 		}
 
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * The check sees the post's terms in the order WordPress caches them, by name, so a template offered for the first term is kept.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_page_template_against_terms_in_name_order(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters']                   = true;
+		$GLOBALS['_bricks_mcp_test_object_taxonomies']['page']     = [ 'category' ];
+		$GLOBALS['_bricks_mcp_test_object_terms'][ self::POST_ID ] = [ 'category' => [ 20, 10 ] ];
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( 20 === ( wp_cache_get( $post->ID, 'category_relationships' )[0] ?? null ) ) {
+					$templates['alpha.php'] = 'Alpha';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'alpha.php' );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
 		$this->assertIsArray( $result );
-		$this->assertSame( 'publish', $result['status'] );
 		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
-		$this->assertSame( 'landing.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+		$this->assertSame( 'alpha.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A valid template is kept without running the template write hooks, so a hook that saves the meta itself cannot fail the call.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_runs_no_template_write_hook_for_a_valid_template(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$hooked                                  = 0;
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) use ( &$hooked ) {
+				if ( '_wp_page_template' !== $meta_key ) {
+					return $check;
+				}
+				++$hooked;
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['_bricks_mcp_saved'] = '1';
+				return true;
+			},
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 0, $hooked );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A valid template a write hook saves on this connection just before the reset is kept, since the reset writes only over
+	 * the exact stale value it checked.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_a_write_hook_corrects(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) {
+				if ( '_wp_page_template' === $meta_key ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['_wp_page_template'] = 'landing.php';
+				}
+				return $check;
+			},
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A write hook that stores a valid template itself and stops the reset makes the call succeed, as the template is valid.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_succeeds_when_a_write_hook_repairs_the_template(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) {
+				if ( '_wp_page_template' !== $meta_key ) {
+					return $check;
+				}
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['_wp_page_template'] = 'landing.php';
+				return true;
+			},
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A template is kept when this request switched the theme, as the new theme's template callbacks never loaded.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_after_a_theme_switch_in_this_request(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
+		do_action( 'switch_theme', 'Bricks', null, null );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A template is kept in recovery mode, where a paused theme's template callbacks never loaded.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_in_recovery_mode(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
+		$GLOBALS['_bricks_mcp_test_recovery_mode'] = true;
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A reset whose commit was not confirmed is not reported as this call's reset, even when the template reads default afterwards.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_does_not_claim_an_unconfirmed_reset(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			private bool $lost = false;
+
+			public function query( string $query ): int|false {
+				$result = parent::query( $query );
+				// The connection drops on the first COMMIT after the reset was written; whether it landed is unknown.
+				if ( ! $this->lost && preg_match( '/^\s*COMMIT\s*$/i', $query ) && 'default' === ( $GLOBALS['_bricks_mcp_test_post_meta'][10]['_wp_page_template'] ?? '' ) ) {
+					$this->lost = true;
+					return false;
+				}
+				return $result;
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'default', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A stale template is not reset on tables that cannot lock what the check reads, and the reset is reported as not done.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_does_not_reset_without_transactional_tables(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$GLOBALS['wpdb']->engine = 'MyISAM';
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'publish', get_post( self::POST_ID )->post_status );
+		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
 	}
 
 	/**
@@ -1481,9 +2108,16 @@ final class ContentTest extends TestCase {
 		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
 		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$vetoes                                  = new \ArrayObject();
 		add_filter(
 			'update_post_metadata',
-			static fn( $check, $object_id, $meta_key ) => '_wp_page_template' === $meta_key ? false : $check,
+			static function ( $check, $object_id, $meta_key ) use ( $vetoes ) {
+				if ( '_wp_page_template' !== $meta_key ) {
+					return $check;
+				}
+				$vetoes->append( $object_id );
+				return false;
+			},
 			10,
 			3
 		);
@@ -1500,6 +2134,36 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
 		$this->assertSame( 'publish', get_post( self::POST_ID )->post_status );
 		$this->assertSame( 'page-default.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+		$this->assertCount( 1, $vetoes );
+	}
+
+	/**
+	 * A stored template a meta filter maps to another invalid one is not overwritten, as the check did not validate the stored value.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_does_not_reset_a_template_a_meta_filter_maps_elsewhere(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing-old.php' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'get_post_metadata',
+			static fn( $check, $object_id, $meta_key ) => '_wp_page_template' === $meta_key ? [ 'hero.php' ] : $check,
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'landing-old.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
 	}
 
 	/**
@@ -1538,267 +2202,6 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * A template that is valid again because another request returned the post to the status it was checked against is kept.
-	 *
-	 * @return void
-	 */
-	public function test_status_change_keeps_a_page_template_valid_for_a_status_restored_meanwhile(): void {
-		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
-		add_filter(
-			'theme_page_templates',
-			static function ( array $templates, $theme, $post ): array {
-				$templates[ $post && 'publish' === $post->post_status ? 'publish-only.php' : 'draft-only.php' ] = 'Status-only';
-				return $templates;
-			},
-			10,
-			3
-		);
-		update_post_meta( self::POST_ID, '_wp_page_template', 'draft-only.php' );
-		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$previous                                    = $GLOBALS['wpdb'];
-		$GLOBALS['wpdb']                             = new class() extends \wpdb {
-			public function query( string $query ): int|false {
-				// A REST edit in another request returns the page to draft with draft-only.php just before this write.
-				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
-					$GLOBALS['_bricks_mcp_test_posts'][ (int) $matches[1] ]->post_status            = 'draft';
-					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_wp_page_template'] = 'draft-only.php';
-				}
-				return parent::query( $query );
-			}
-		};
-
-		try {
-			$result = $this->call(
-				'bricks-mcp/set-post-status',
-				[
-					'postId' => self::POST_ID,
-					'status' => 'publish',
-				]
-			);
-		} finally {
-			$GLOBALS['wpdb'] = $previous;
-		}
-
-		$this->assertIsArray( $result );
-		$this->assertSame( 'draft', $result['status'] );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
-		$this->assertSame( 'draft-only.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
-	}
-
-	/**
-	 * A template that is valid because another request moved the post under a new parent meanwhile is kept.
-	 *
-	 * @return void
-	 */
-	public function test_status_change_keeps_a_page_template_valid_for_a_parent_set_meanwhile(): void {
-		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
-		add_filter(
-			'theme_page_templates',
-			static function ( array $templates, $theme, $post ): array {
-				if ( $post && 42 === (int) $post->post_parent ) {
-					$templates['child.php'] = 'Child';
-				}
-				return $templates;
-			},
-			10,
-			3
-		);
-		update_post_meta( self::POST_ID, '_wp_page_template', 'child.php' );
-		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$previous                                    = $GLOBALS['wpdb'];
-		$GLOBALS['wpdb']                             = new class() extends \wpdb {
-			public function query( string $query ): int|false {
-				// A REST edit in another request moves the page under parent 42 and saves child.php just before this write.
-				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
-					$GLOBALS['_bricks_mcp_test_posts'][ (int) $matches[1] ]->post_parent            = 42;
-					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_wp_page_template'] = 'child.php';
-				}
-				return parent::query( $query );
-			}
-		};
-
-		try {
-			$result = $this->call(
-				'bricks-mcp/set-post-status',
-				[
-					'postId' => self::POST_ID,
-					'status' => 'publish',
-				]
-			);
-		} finally {
-			$GLOBALS['wpdb'] = $previous;
-		}
-
-		$this->assertIsArray( $result );
-		$this->assertSame( 'publish', $result['status'] );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
-		$this->assertSame( 'child.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
-	}
-
-	/**
-	 * A template that is valid because another request set a featured image meanwhile is kept, as validity is checked again after the write.
-	 *
-	 * @return void
-	 */
-	public function test_status_change_keeps_a_page_template_valid_for_a_featured_image_set_meanwhile(): void {
-		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
-		add_filter(
-			'theme_page_templates',
-			static function ( array $templates, $theme, $post ): array {
-				if ( $post && get_post_thumbnail_id( (int) $post->ID ) ) {
-					$templates['hero.php'] = 'Hero';
-				}
-				return $templates;
-			},
-			10,
-			3
-		);
-		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
-		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$previous                                    = $GLOBALS['wpdb'];
-		$GLOBALS['wpdb']                             = new class() extends \wpdb {
-			public function query( string $query ): int|false {
-				// A REST edit in another request sets a featured image and keeps hero.php just before this write.
-				if ( str_contains( $query, '_wp_page_template' ) && preg_match( '/post_id\s*=\s*(\d+)/', $query, $matches ) ) {
-					$GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[1] ]['_thumbnail_id'] = 20;
-				}
-				return parent::query( $query );
-			}
-		};
-
-		try {
-			$result = $this->call(
-				'bricks-mcp/set-post-status',
-				[
-					'postId' => self::POST_ID,
-					'status' => 'publish',
-				]
-			);
-		} finally {
-			$GLOBALS['wpdb'] = $previous;
-		}
-
-		$this->assertIsArray( $result );
-		$this->assertSame( 'publish', $result['status'] );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
-		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
-	}
-
-	/**
-	 * The template is checked against the meta rows the reset fingerprints, so meta that changes after that read and changes
-	 * back before the write cannot make the check judge other meta than the write requires.
-	 *
-	 * @return void
-	 */
-	public function test_status_change_checks_the_page_template_against_the_meta_it_fingerprints(): void {
-		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
-		add_filter(
-			'theme_page_templates',
-			static function ( array $templates, $theme, $post ): array {
-				if ( $post && 20 === (int) get_post_meta( $post->ID, '_thumbnail_id', true ) ) {
-					$templates['hero.php'] = 'Hero';
-				}
-				return $templates;
-			},
-			10,
-			3
-		);
-		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
-		update_post_meta( self::POST_ID, '_thumbnail_id', '20' );
-		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$previous                                    = $GLOBALS['wpdb'];
-		$GLOBALS['wpdb']                             = new class() extends \wpdb {
-			public function get_results( ?string $query = null, string $output = 'OBJECT' ): array {
-				$rows = parent::get_results( $query, $output );
-				$this->change_image( '21' );
-				return $rows;
-			}
-
-			public function query( string $query ): int|false {
-				// REST in another request sets image 21 after the meta read and restores image 20 before the reset write.
-				if ( str_contains( $query, '_wp_page_template' ) ) {
-					$this->change_image( '20' );
-				}
-				return parent::query( $query );
-			}
-
-			private function change_image( string $image ): void {
-				foreach ( $GLOBALS['_bricks_mcp_test_post_meta'] as $post_id => $meta ) {
-					if ( isset( $meta['_thumbnail_id'] ) ) {
-						$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ]['_thumbnail_id'] = $image;
-					}
-				}
-			}
-		};
-
-		try {
-			$result = $this->call(
-				'bricks-mcp/set-post-status',
-				[
-					'postId' => self::POST_ID,
-					'status' => 'publish',
-				]
-			);
-		} finally {
-			$GLOBALS['wpdb'] = $previous;
-		}
-
-		$this->assertIsArray( $result );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
-		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
-	}
-
-	/**
-	 * A template the request checked against the theme it loaded is kept when another request switches the stored theme meanwhile.
-	 *
-	 * @return void
-	 */
-	public function test_status_change_keeps_a_page_template_when_the_theme_is_switched_meanwhile(): void {
-		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
-		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
-		$GLOBALS['_bricks_mcp_test_post_cache']      = [];
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$previous                                    = $GLOBALS['wpdb'];
-		$GLOBALS['wpdb']                             = new class() extends \wpdb {
-			private bool $switched = false;
-
-			public function query( string $query ): int|false {
-				// Another request switches to a child theme that provides landing.php, which a REST edit then selects again,
-				// just before this write; this request keeps the theme it loaded.
-				if ( str_contains( $query, '_wp_page_template' ) ) {
-					$this->switched = true;
-				}
-				return parent::query( $query );
-			}
-
-			protected function stored_option_row( string $option_name ): ?object {
-				return $this->switched && 'stylesheet' === $option_name ? (object) [ 'option_value' => 'bricks-child' ] : parent::stored_option_row( $option_name );
-			}
-		};
-
-		try {
-			$result = $this->call(
-				'bricks-mcp/set-post-status',
-				[
-					'postId' => self::POST_ID,
-					'status' => 'publish',
-				]
-			);
-		} finally {
-			$GLOBALS['wpdb'] = $previous;
-		}
-
-		$this->assertIsArray( $result );
-		$this->assertSame( 'publish', $result['status'] );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
-		$this->assertSame( 'landing.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
-	}
-
-	/**
 	 * A multiline template that could not be reset stays one escaped quote in the error, with the raw value in its data.
 	 *
 	 * @return void
@@ -1809,7 +2212,7 @@ final class ContentTest extends TestCase {
 		$previous        = $GLOBALS['wpdb'];
 		$GLOBALS['wpdb'] = new class() extends \wpdb {
 			public function query( string $query ): int|false {
-				return str_contains( $query, '_wp_page_template' ) ? false : parent::query( $query );
+				return str_starts_with( ltrim( $query ), 'UPDATE' ) ? false : parent::query( $query );
 			}
 		};
 

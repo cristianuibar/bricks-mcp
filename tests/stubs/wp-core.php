@@ -23,6 +23,9 @@ function bricks_mcp_test_reset(): void {
 		'stylesheet' => 'bricks',
 		'template'   => 'bricks',
 	];
+	$GLOBALS['wp_stylesheet_path']                  = '/themes/bricks';
+	$GLOBALS['wp_template_path']                    = '/themes/bricks';
+	$GLOBALS['_bricks_mcp_test_recovery_mode']      = false;
 	$GLOBALS['_bricks_mcp_test_settings']           = [];
 	$GLOBALS['_bricks_mcp_test_transients']         = [];
 	$GLOBALS['_bricks_mcp_test_cache']              = [];
@@ -46,6 +49,32 @@ function bricks_mcp_test_reset(): void {
 	$GLOBALS['_bricks_mcp_test_post_meta_cache'] = null;
 	// Database reads that loaded posts' meta into that cache.
 	$GLOBALS['_bricks_mcp_test_post_meta_queries'] = 0;
+	// Term IDs assigned to a post, per post ID and taxonomy, as stored in its term relationships.
+	$GLOBALS['_bricks_mcp_test_object_terms'] = [];
+	// Taxonomies registered for each post type.
+	$GLOBALS['_bricks_mcp_test_object_taxonomies'] = [ 'post' => [ 'category', 'post_tag' ] ];
+	// Writes of other requests that wait for this request's transaction to end, as InnoDB makes them wait for its locks.
+	$GLOBALS['_bricks_mcp_test_waiting_writes'] = [];
+	// Every failed query, as wpdb::print_error() records it.
+	$GLOBALS['EZSQL_ERROR'] = [];
+	if ( isset( $GLOBALS['wpdb'] ) ) {
+		$GLOBALS['wpdb'] = new wpdb();
+	}
+}
+
+/**
+ * Run a write of another request now, or when this request's SERIALIZABLE transaction ends, as InnoDB lets it wait for the
+ * shared locks that transaction's reads hold.
+ *
+ * @param callable $write Write to run.
+ * @return void
+ */
+function bricks_mcp_test_concurrently( callable $write ): void {
+	if ( $GLOBALS['wpdb']->locked ) {
+		$GLOBALS['_bricks_mcp_test_waiting_writes'][] = $write;
+		return;
+	}
+	$write();
 }
 
 bricks_mcp_test_reset();
@@ -162,6 +191,10 @@ if ( ! function_exists( 'get_post_type' ) ) {
 
 if ( ! function_exists( 'get_post_meta' ) ) {
 	function get_post_meta( int $post_id, string $key = '', bool $single = false ): mixed {
+		$check = apply_filters( 'get_post_metadata', null, $post_id, $key, $single, 'post' );
+		if ( null !== $check ) {
+			return $single && is_array( $check ) ? $check[0] : $check;
+		}
 		$meta = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
 		if ( is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ) {
 			// Like WordPress, the first read caches all of the post's meta in one query, kept until a meta write or clean_post_cache().
@@ -306,6 +339,33 @@ if ( ! class_exists( 'wpdb' ) ) {
 		/** @var string */
 		public string $sitemeta = 'wp_sitemeta';
 
+		/** @var string */
+		public string $terms = 'wp_terms';
+
+		/** @var string */
+		public string $term_relationships = 'wp_term_relationships';
+
+		/** @var string */
+		public string $term_taxonomy = 'wp_term_taxonomy';
+
+		/** @var string Storage engine of every table. */
+		public string $engine = 'InnoDB';
+
+		/** @var bool Whether a SERIALIZABLE transaction is open, so other requests' writes wait for it. */
+		public bool $locked = false;
+
+		/** @var bool Whether a transaction is open. */
+		protected bool $in_transaction = false;
+
+		/** @var string|null Isolation level set for the next transaction. */
+		protected ?string $next_isolation = null;
+
+		/** @var array<string, string> Session user variables. */
+		protected array $session = [];
+
+		/** @var array<int, array<string, mixed>>|null Post meta as stored when the transaction started, restored by ROLLBACK. */
+		protected ?array $before = null;
+
 		/** @var string Character set of the meta_value column: utf8mb4 or latin1. */
 		public string $meta_value_charset = 'utf8mb4';
 
@@ -403,6 +463,17 @@ if ( ! class_exists( 'wpdb' ) ) {
 			if ( preg_match( "/^\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:{$option})\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s+LIMIT\\s+1\\s*$/i", $query, $matches ) ) {
 				return $this->stored_option_row( stripslashes( $matches[1] ) );
 			}
+			if ( preg_match( '/^\\s*SELECT\\s+\\*\\s+FROM\\s+(?-i:' . preg_quote( $this->posts, '/' ) . ')\\s+WHERE\\s+ID\\s*=\\s*(\\d+)\\s*$/i', $query, $matches ) ) {
+				$post = $GLOBALS['_bricks_mcp_test_posts'][ (int) $matches[1] ] ?? null;
+				return null === $post ? null : clone $post;
+			}
+			$value = "\\(\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:{$option})\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s*\\)";
+			if ( preg_match( "/^\\s*SELECT\\s+{$value}\\s+AS\\s+stylesheet\\s*,\\s*{$value}\\s+AS\\s+template\\s*$/i", $query, $matches ) ) {
+				return (object) [
+					'stylesheet' => $this->stored_option_row( stripslashes( $matches[1] ) )?->option_value,
+					'template'   => $this->stored_option_row( stripslashes( $matches[2] ) )?->option_value,
+				];
+			}
 			if ( preg_match( "/^\\s*SELECT\\s+meta_value\\s+AS\\s+option_value\\s+FROM\\s+(?-i:{$site})\\s+WHERE\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+site_id\\s*=\\s*(\\d+)\\s+LIMIT\\s+1\\s*$/i", $query, $matches ) ) {
 				return $this->stored_option_row( stripslashes( $matches[1] ) );
 			}
@@ -410,7 +481,7 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
-		 * Run a post meta DELETE, or a binary-matched UPDATE, on post_id, meta_key and meta_value; any other query fails the test.
+		 * Run a post meta DELETE, a meta UPDATE by meta_id, or a transaction statement; any other query fails the test.
 		 *
 		 * Like MySQL, keywords ignore letter case and whitespace is optional inside parentheses and around "=";
 		 * CAST must be followed directly by "(", as MySQL requires without IGNORE_SPACE.
@@ -429,34 +500,53 @@ if ( ! class_exists( 'wpdb' ) ) {
 			}
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$table  = preg_quote( $this->postmeta, '/' );
-			$posts  = preg_quote( $this->posts, '/' );
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
 			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
-			$column = "{$utf8( 'p\\.(\\w+)' )}\\s*=\\s*{$utf8( $quoted )}";
-			$option = "{$utf8( '\\(\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:' . preg_quote( $this->options, '/' ) . ')\\s+WHERE\\s+option_name\\s*=\\s*\'(\\w+)\'\\s*\\)' )}\\s*=\\s*{$utf8( $quoted )}";
-			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+AS\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}((?:\\s+AND\\s+{$column})*)\\s+AND\\s+\\(\\s*SELECT\\s+fingerprint\\s+FROM\\s+\\(\\s*SELECT\\s+.+?\\s+AS\\s+fingerprint\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(?<meta_post>\\d+)\\s*\\)\\s+AS\\s+meta\\s*\\)\\s*=\\s*'(?<meta>(?:[^'\\\\]|\\\\.)*)'(?<options>(?:\\s+AND\\s+{$option})*)\\s*$/i", $query, $matches ) ) {
-				$post_id  = (int) $matches[2];
-				$meta_key = stripslashes( $matches[3] );
-				$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
-				$post     = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
-				// Like the binary DELETE, only the row holding exactly the expected bytes, of a post row still holding the given bytes, changes.
-				if ( null === $post || ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) || $this->meta_fingerprint( (int) $matches['meta_post'] ) !== stripslashes( $matches['meta'] ) ) {
+			// Like MySQL, the isolation level of a transaction cannot change while one is open.
+			if ( preg_match( '/^\s*SET\s+TRANSACTION\s+ISOLATION\s+LEVEL\s+(SERIALIZABLE|REPEATABLE\s+READ|READ\s+COMMITTED)\s*$/i', $query, $matches ) ) {
+				if ( $this->in_transaction ) {
+					return false;
+				}
+				$this->next_isolation = strtoupper( $matches[1] );
+				return 0;
+			}
+			if ( preg_match( "/^\\s*SET\\s+@(\\w+)\\s*=\\s*{$quoted}\\s*$/i", $query, $matches ) ) {
+				$this->session[ $matches[1] ] = stripslashes( $matches[2] );
+				return 0;
+			}
+			if ( preg_match( '/^\s*START\s+TRANSACTION\s*$/i', $query ) ) {
+				$this->in_transaction = true;
+				$this->locked         = 'SERIALIZABLE' === $this->next_isolation;
+				$this->next_isolation = null;
+				$this->before         = $GLOBALS['_bricks_mcp_test_post_meta'];
+				return 0;
+			}
+			// Like MySQL, a savepoint exists only inside the transaction that set it.
+			if ( preg_match( '/^\s*(SAVEPOINT|RELEASE\s+SAVEPOINT)\s+\w+\s*$/i', $query ) ) {
+				return $this->in_transaction ? 0 : false;
+			}
+			if ( preg_match( '/^\s*(COMMIT|ROLLBACK)\s*$/i', $query, $matches ) ) {
+				if ( 'ROLLBACK' === strtoupper( $matches[1] ) && null !== $this->before ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'] = $this->before;
+				}
+				$this->in_transaction = false;
+				$this->locked         = false;
+				$this->before         = null;
+				$waiting = $GLOBALS['_bricks_mcp_test_waiting_writes'];
+				$GLOBALS['_bricks_mcp_test_waiting_writes'] = [];
+				foreach ( $waiting as $write ) {
+					$write();
+				}
+				return 0;
+			}
+			// Like MySQL, a user variable another connection never set is NULL and matches nothing.
+			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+SET\\s+meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+meta_id\\s*=\\s*(\\d+)\\s+AND\\s+{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s+AND\\s+@(\\w+)\\s*=\\s*{$quoted}\\s*$/i", $query, $matches ) ) {
+				[ $post_id, $meta_key ] = $this->meta_row( (int) $matches[2] );
+				$value                  = maybe_unserialize( stripslashes( $matches[1] ) );
+				if ( null === $meta_key || ( $this->session[ $matches[4] ] ?? null ) !== stripslashes( $matches[5] ) || (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) !== stripslashes( $matches[3] ) || $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] === $value ) {
 					return 0;
 				}
-				// Like MySQL, a missing option row is NULL and matches nothing.
-				preg_match_all( "/{$option}/i", $matches['options'], $options, PREG_SET_ORDER );
-				foreach ( $options as [ , $name, $expected ] ) {
-					if ( $this->stored_option_row( $name )?->option_value !== stripslashes( $expected ) ) {
-						return 0;
-					}
-				}
-				preg_match_all( "/{$column}/i", $matches[5], $columns, PREG_SET_ORDER );
-				foreach ( $columns as [ , $name, $expected ] ) {
-					if ( ! property_exists( $post, $name ) || (string) $post->$name !== stripslashes( $expected ) ) {
-						return 0;
-					}
-				}
-				$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[1] ) );
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = $value;
 				return 1;
 			}
 			if ( preg_match( "/^{$prefix}{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
@@ -475,47 +565,91 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
-		 * Read every meta row of a post with its meta fingerprint and two option values, as one SELECT; any other query fails the test.
-		 *
-		 * Like the LEFT JOIN from the one-row fingerprint, a post without meta still returns one row, with null meta columns.
+		 * Read a post's meta rows or its terms; any other query fails the test.
 		 *
 		 * @param string|null $query  Prepared SELECT.
 		 * @param string      $output Row format; only objects are modelled.
 		 * @return array<int, object>
 		 */
 		public function get_results( ?string $query = null, string $output = 'OBJECT' ): array {
-			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
+			unset( $output );
 			$table  = preg_quote( $this->postmeta, '/' );
-			$option = '\\(\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:' . preg_quote( $this->options, '/' ) . ")\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s*\\)";
-			if ( ! preg_match( "/^\\s*SELECT\\s+m\\.meta_id\\s*,\\s*m\\.meta_key\\s*,\\s*m\\.meta_value\\s*,\\s*f\\.fingerprint\\s*,\\s*{$option}\\s+AS\\s+stylesheet\\s*,\\s*{$option}\\s+AS\\s+template\\s+FROM\\s+\\(\\s*SELECT\\s+CONCAT\\(.+\\s+AS\\s+fingerprint\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s*\\)\\s+AS\\s+f\\s+LEFT\\s+JOIN\\s+(?-i:{$table})\\s+AS\\s+m\\s+ON\\s+m\\.post_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+m\\.meta_id\\s*$/is", (string) $query, $matches ) ) {
+			$rows   = [];
+			if ( preg_match( "/^\\s*SELECT\\s+meta_id\\s*,\\s*meta_key\\s*,\\s*meta_value\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+meta_id(\\s+FOR\\s+UPDATE)?\\s*$/i", (string) $query, $matches ) ) {
+				return $this->meta_rows( (int) $matches[1] );
+			}
+			$relationships = preg_quote( $this->term_relationships, '/' );
+			$taxonomy      = preg_quote( $this->term_taxonomy, '/' );
+			$terms         = preg_quote( $this->terms, '/' );
+			if ( ! preg_match( "/^\\s*SELECT\\s+t\\.\\*\\s*,\\s*tt\\.\\*\\s+FROM\\s+(?-i:{$relationships})\\s+AS\\s+tr\\s+INNER\\s+JOIN\\s+(?-i:{$taxonomy})\\s+AS\\s+tt\\s+ON\\s+tt\\.term_taxonomy_id\\s*=\\s*tr\\.term_taxonomy_id\\s+INNER\\s+JOIN\\s+(?-i:{$terms})\\s+AS\\s+t\\s+ON\\s+t\\.term_id\\s*=\\s*tt\\.term_id\\s+WHERE\\s+tr\\.object_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+tt\\.term_taxonomy_id\\s*$/i", (string) $query, $matches ) ) {
 				throw new LogicException( "Unsupported query: {$query}" );
 			}
-			unset( $output );
-			$shared = [
-				'fingerprint' => $this->meta_fingerprint( (int) $matches[3] ),
-				'stylesheet'  => $this->stored_option_row( stripslashes( $matches[1] ) )?->option_value,
-				'template'    => $this->stored_option_row( stripslashes( $matches[2] ) )?->option_value,
-			];
-			$rows   = [];
-			foreach ( array_values( array_keys( $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[4] ] ?? [] ) ) as $index => $key ) {
-				$rows[] = (object) ( [
-					'meta_id'    => (string) ( $index + 1 ),
-					'meta_key'   => (string) $key,
-					'meta_value' => (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[4] ][ $key ] ),
-				] + $shared );
+			foreach ( $GLOBALS['_bricks_mcp_test_object_terms'][ (int) $matches[1] ] ?? [] as $name => $term_ids ) {
+				foreach ( $term_ids as $term_id ) {
+					$rows[] = (object) [
+						'term_id'          => (string) $term_id,
+						'name'             => (string) $term_id,
+						'slug'             => (string) $term_id,
+						'term_taxonomy_id' => (string) $term_id,
+						'taxonomy'         => (string) $name,
+					];
+				}
 			}
-			return $rows ?: [ (object) ( [ 'meta_id' => null, 'meta_key' => null, 'meta_value' => null ] + $shared ) ];
+			usort( $rows, static fn( object $a, object $b ): int => (int) $a->term_taxonomy_id <=> (int) $b->term_taxonomy_id );
+			return $rows;
 		}
 
 		/**
-		 * Fingerprint of every stored meta row of a post, which changes with any of their bytes.
+		 * Read a table's storage engine count, lock a post row or read a session user variable; any other query fails the test.
+		 *
+		 * @param string|null $query Prepared SELECT.
+		 * @return string|null
+		 */
+		public function get_var( ?string $query = null ): ?string {
+			if ( preg_match( '/^\s*SELECT\s+COUNT\(\*\)\s+FROM\s+information_schema\.TABLES\s+WHERE\s+TABLE_SCHEMA\s*=\s*DATABASE\(\)\s+AND\s+ENGINE\s*=\s*\'InnoDB\'\s+AND\s+TABLE_NAME\s+IN\s*\(([^)]*)\)\s*$/i', (string) $query, $matches ) ) {
+				return 'InnoDB' === $this->engine ? (string) count( explode( ',', $matches[1] ) ) : '0';
+			}
+			if ( preg_match( '/^\s*SELECT\s+\*\s+FROM\s+(?-i:' . preg_quote( $this->posts, '/' ) . ')\s+WHERE\s+ID\s*=\s*(\d+)\s+FOR\s+UPDATE\s*$/i', (string) $query, $matches ) ) {
+				return isset( $GLOBALS['_bricks_mcp_test_posts'][ (int) $matches[1] ] ) ? $matches[1] : null;
+			}
+			if ( preg_match( '/^\s*SELECT\s+@(\w+)\s*$/i', (string) $query, $matches ) ) {
+				return $this->session[ $matches[1] ] ?? null;
+			}
+			throw new LogicException( "Unsupported query: {$query}" );
+		}
+
+		/**
+		 * Every stored meta row of a post, with a meta_id that stays the same while the row exists.
 		 *
 		 * @param int $post_id Post ID.
-		 * @return string
+		 * @return array<int, object>
 		 */
-		protected function meta_fingerprint( int $post_id ): string {
-			$meta = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
-			return count( $meta ) . ':' . md5( serialize( $meta ) );
+		protected function meta_rows( int $post_id ): array {
+			$rows = [];
+			foreach ( array_keys( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [] ) as $index => $key ) {
+				$rows[] = (object) [
+					'meta_id'    => (string) ( $post_id * 1000 + $index + 1 ),
+					'meta_key'   => (string) $key,
+					'meta_value' => (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $key ] ),
+				];
+			}
+			return $rows;
+		}
+
+		/**
+		 * The post ID and meta key of a meta_id from meta_rows(), with a null key when the row is gone.
+		 *
+		 * @param int $meta_id Meta ID.
+		 * @return array{int, string|null}
+		 */
+		protected function meta_row( int $meta_id ): array {
+			$post_id = intdiv( $meta_id, 1000 );
+			foreach ( $this->meta_rows( $post_id ) as $row ) {
+				if ( (string) $meta_id === $row->meta_id ) {
+					return [ $post_id, $row->meta_key ];
+				}
+			}
+			return [ $post_id, null ];
 		}
 
 		/**
