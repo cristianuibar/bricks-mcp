@@ -1514,9 +1514,12 @@ final class Content implements Module {
 		}
 
 		$updated = wp_update_post( $update, true );
-		$current = get_post( $post_id );
 
 		// Another request may delete the post permanently meanwhile, which leaves no stored status to report.
+		// wp_update_post() caches the post again for its hooks, so drop that copy to read the row as it is now.
+		clean_post_cache( $post_id );
+		$current = get_post( $post_id );
+
 		if ( null === $current ) {
 			return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
 		}

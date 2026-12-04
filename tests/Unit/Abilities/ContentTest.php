@@ -1758,6 +1758,62 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A post permanently deleted by another request after the update saved it is reported as gone, not as the status this
+	 * request's post cache still holds.
+	 *
+	 * @return void
+	 */
+	public function test_post_deleted_after_the_update_is_reported_as_not_found(): void {
+		$GLOBALS['_bricks_mcp_test_post_cache']  = [];
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_action(
+			'save_post',
+			static function ( $post_id ): void {
+				unset( $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] );
+			}
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_post_not_found', $result->get_error_code() );
+		$this->assertSame( [ 'status' => 404 ], $result->get_error_data() );
+	}
+
+	/**
+	 * With the request's post cache on, the status reported is the one saved.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_reports_the_saved_status_with_the_post_cache_on(): void {
+		$GLOBALS['_bricks_mcp_test_post_cache'] = [];
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame(
+			[
+				'postId'         => self::POST_ID,
+				'previousStatus' => 'draft',
+				'status'         => 'publish',
+			],
+			$result
+		);
+		$this->assertSame( 'publish', $GLOBALS['_bricks_mcp_test_posts'][ self::POST_ID ]->post_status );
+	}
+
+	/**
 	 * A post locked by another user is not changed.
 	 *
 	 * @return void
