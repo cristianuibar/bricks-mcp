@@ -1035,6 +1035,31 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A button to #faq passed when its only matching heading was inside a template element, whose content the browser never renders (#738).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_an_id_inside_template_content_is_still_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => '<template><h2 id="faq">Questions</h2><div><TEMPLATE><p id="plans">Plans</p></TEMPLATE></div></template><h3 id="team">Team</h3>' ] ),
+				$this->element( 'btn070', 'button', $link( '#faq' ) ),
+				$this->element( 'btn071', 'button', $link( '#plans' ) ),
+				$this->element( 'btn072', 'button', $link( '#team' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn070', 'btn071' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A button to #faq.v2 passed with no matching id because a fragment with punctuation was skipped (#676).
 	 *
 	 * @return void
