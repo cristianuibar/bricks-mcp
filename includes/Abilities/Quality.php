@@ -614,7 +614,7 @@ final class Quality implements Module {
 				'invalid_page_template',
 				/* translators: %s: page template file */
 				sprintf( __( 'The page template %s is not in the active theme. WordPress saves of this post write their changes and then fail with invalid_page_template.', 'bricks-mcp' ), 1 === preg_match( self::PRINTABLE_TEMPLATE_PATTERN, $template ) ? $template : '(invalid template)' ),
-				sprintf( 'Ask an administrator to set the _wp_page_template meta to default (for example wp post meta update %d _wp_page_template default). bricks-mcp/set-post-status resets it to default itself and reports pageTemplateReset; any other save that fails with invalid_page_template has still changed the post.', $post_id )
+				sprintf( 'Ask an administrator to set the _wp_page_template meta to default (for example wp post meta update %d _wp_page_template default). bricks-mcp/set-post-status resets it to default and reports pageTemplateReset only when the theme also lacks it for the new status; a template the theme offers for that status, such as one for published pages only, is kept. Any other save that fails with invalid_page_template has still changed the post.', $post_id )
 			),
 		];
 	}

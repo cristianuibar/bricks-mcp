@@ -1788,19 +1788,42 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
-	 * The stale-template diagnostic states the real save outcome: other WordPress saves keep their changes before they fail
-	 * with invalid_page_template, while publishing the draft with bricks-mcp/set-post-status succeeds and resets the template.
+	 * The diagnostic states the real save outcome: other WordPress saves keep their changes before they fail with
+	 * invalid_page_template, while publishing the draft with bricks-mcp/set-post-status succeeds and resets the template
+	 * only when the theme lacks it for the published post too.
 	 *
+	 * @return array<string, array{0: string, 1: string|null, 2: string}>
+	 */
+	public static function draft_page_templates(): array {
+		return [
+			'missing from the theme' => [ 'page-default.php', 'page-default.php', 'default' ],
+			'offered only once published' => [ 'publish-only.php', null, 'publish-only.php' ],
+		];
+	}
+
+	/**
+	 * @dataProvider draft_page_templates
+	 *
+	 * @param string      $template Page template stored on the draft.
+	 * @param string|null $reset    Expected pageTemplateReset, or null when none is reported.
+	 * @param string      $stored   Page template meta after publishing.
 	 * @return void
 	 */
-	public function test_page_template_diagnostic_matches_what_set_post_status_does(): void {
+	public function test_page_template_diagnostic_matches_what_set_post_status_does( string $template, ?string $reset, string $stored ): void {
 		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'templates/landing.php' => 'Landing' ];
+		$GLOBALS['_bricks_mcp_test_run_filters']           = true;
+		add_filter(
+			'theme_page_templates',
+			static fn( array $templates, $theme, $post ): array => $post && 'publish' === get_post( $post->ID )->post_status ? $templates + [ 'publish-only.php' => 'Published only' ] : $templates,
+			10,
+			3
+		);
 		$this->add_legacy_page(
 			[
 				'post_content' => '',
 				'post_status'  => 'draft',
 			],
-			[ '_wp_page_template' => 'page-default.php' ]
+			[ '_wp_page_template' => $template ]
 		);
 
 		foreach ( ( new \BricksMCP\Abilities\Content() )->abilities() as $name => $args ) {
@@ -1809,8 +1832,8 @@ final class QualityTest extends TestCase {
 
 		$issue = $this->diagnose()['issues'][0];
 
-		$this->assertSame( 'The page template page-default.php is not in the active theme. WordPress saves of this post write their changes and then fail with invalid_page_template.', $issue['message'] );
-		$this->assertSame( 'Ask an administrator to set the _wp_page_template meta to default (for example wp post meta update 7 _wp_page_template default). bricks-mcp/set-post-status resets it to default itself and reports pageTemplateReset; any other save that fails with invalid_page_template has still changed the post.', $issue['fix'] );
+		$this->assertSame( "The page template {$template} is not in the active theme. WordPress saves of this post write their changes and then fail with invalid_page_template.", $issue['message'] );
+		$this->assertSame( 'Ask an administrator to set the _wp_page_template meta to default (for example wp post meta update 7 _wp_page_template default). bricks-mcp/set-post-status resets it to default and reports pageTemplateReset only when the theme also lacks it for the new status; a template the theme offers for that status, such as one for published pages only, is kept. Any other save that fails with invalid_page_template has still changed the post.', $issue['fix'] );
 
 		$published = wp_get_ability( 'bricks-mcp/set-post-status' )->execute(
 			[
@@ -1821,7 +1844,8 @@ final class QualityTest extends TestCase {
 
 		$this->assertIsArray( $published );
 		$this->assertSame( 'publish', $published['status'] );
-		$this->assertSame( 'page-default.php', $published['pageTemplateReset'] );
+		$this->assertSame( $reset, $published['pageTemplateReset'] ?? null );
+		$this->assertSame( $stored, get_post_meta( 7, '_wp_page_template', true ) );
 		$this->assertSame( 'clean', $this->diagnose()['status'] );
 	}
 
