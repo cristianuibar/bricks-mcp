@@ -724,11 +724,20 @@ final class QualityTest extends TestCase {
 			wp_register_ability( $name, $args );
 		}
 		$guide = wp_get_ability( 'bricks-mcp/get-guide' )->execute();
+		// The whole bullet up to the next one or a blank line, joined, so a wrapped line cannot hide the repair sentence.
+		$bullet = '/^- `link_without_accessible_name`.*?(?=\n- |\n\s*\n|\z)/ms';
+		$repair = '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/';
 
 		// link.ariaLabel alone keeps the warning; with the aria-labelledby entry removed it clears.
 		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $this->diagnose() ) );
-		$this->assertSame( 1, preg_match( '/^- `link_without_accessible_name`.*$/m', $guide, $entry ) );
-		$this->assertMatchesRegularExpression( '/\bremove the `aria-labelledby` entry from `_attributes`[^.]*`link\.ariaLabel`/', $entry[0] );
+		$this->assertSame( 1, preg_match( $bullet, $guide, $entry ) );
+		$line = (string) preg_replace( '/\s+/', ' ', $entry[0] );
+		$this->assertMatchesRegularExpression( $repair, $line );
+		// The same bullet rewrapped after its marker at every space, or at 78 columns, renders the same and must pass too (#751).
+		foreach ( [ 1, 78 ] as $width ) {
+			$this->assertSame( 1, preg_match( $bullet, str_replace( $entry[0], '- ' . wordwrap( substr( $line, 2 ), $width, "\n  " ), $guide ), $wrapped ) );
+			$this->assertMatchesRegularExpression( $repair, (string) preg_replace( '/\s+/', ' ', $wrapped[0] ), "Wrapped at $width columns." );
+		}
 	}
 
 	/**
