@@ -1195,6 +1195,13 @@ final class Quality implements Module {
 			return [];
 		}
 
+		// Without a matching id the browser scrolls to the first <a> whose name is the fragment, as in <a name="faq.v2"></a>; input name="faq" or data-name="faq" is no target.
+		$named = '/<a(?=[\s\/])[^>]*?(?<![\w-])name\s*=\s*(?:(["\'])' . $quoted . '(?:\1|\z)|' . $quoted . '(?=[\s>]|\z))/i';
+
+		if ( array_key_exists( $fragment, $labels['names'] ?? [] ) || [] !== array_filter( $labels['uncheckedNames'] ?? [], static fn( string $html ): bool => 1 === preg_match( $named, html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) ) {
+			return [];
+		}
+
 		// An image keeps its link URL in url, see link_of().
 		$setting = 'image' === $name ? 'url' : 'link';
 
@@ -1274,9 +1281,10 @@ final class Quality implements Module {
 	 *
 	 * Only ids an aria-labelledby on the page references are checked, so an image no label points to reads no attachment meta; other ids hold null.
 	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
+	 * The names of <a> elements in text HTML are kept apart under names, as a fragment scrolls to them but aria-labelledby does not; text HTML with a name that could not be parsed is under uncheckedNames.
 	 *
 	 * @param array<int, array<int, array<string, mixed>>> $areas Element lists of the rendered page (header, page, footer) in render order.
-	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>}
+	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>, names: array<string, bool>, uncheckedNames: array<int, string>}
 	 */
 	private function label_ids( array $areas ): array {
 		$referenced = [];
@@ -1289,6 +1297,8 @@ final class Quality implements Module {
 
 		$labels    = [];
 		$unchecked = [];
+		$names     = [];
+		$unnamed   = [];
 
 		foreach ( $areas as $elements ) {
 			// Element ids are unique only within one template, so children resolve within their own area.
@@ -1314,13 +1324,52 @@ final class Quality implements Module {
 				} else {
 					$labels += $inline;
 				}
+
+				$anchors = $this->inline_anchor_names( $text );
+
+				if ( null === $anchors ) {
+					$unnamed[] = $text;
+				} else {
+					$names += $anchors;
+				}
 			}
 		}
 
 		return [
-			'ids'       => $labels,
-			'unchecked' => $unchecked,
+			'ids'            => $labels,
+			'unchecked'      => $unchecked,
+			'names'          => $names,
+			'uncheckedNames' => $unnamed,
 		];
+	}
+
+	/**
+	 * Names of the <a> elements in the HTML of a text setting, which a fragment scrolls to when no element has it as id; null when the HTML holds a name but could not be parsed.
+	 *
+	 * @param mixed $html Stored text setting.
+	 * @return array<string, bool>|null
+	 */
+	private function inline_anchor_names( mixed $html ): ?array {
+		if ( ! is_string( $html ) || 1 !== preg_match( '/\sname\s*=/i', $html ) ) {
+			return [];
+		}
+
+		$body = $this->parse_html( $html );
+
+		if ( null === $body ) {
+			return null;
+		}
+
+		$names = [];
+
+		// Like an id, a name inside template content is no target, and the browser matches it with its spaces.
+		foreach ( ( new \DOMXPath( $body->ownerDocument ) )->query( './/a[@name][not(ancestor::template)]', $body ) as $node ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+			$names[ $node->getAttribute( 'name' ) ] = true;
+		}
+
+		unset( $names[''] );
+
+		return $names;
 	}
 
 	/**

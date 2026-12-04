@@ -1114,6 +1114,37 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A button to #faq.v2 warned although rich text on the page holds <a name="faq.v2">, which the browser scrolls to when no id matches (#742).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_a_named_anchor_in_rich_text_is_not_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => '<p><a name="faq.v2"></a>Questions</p><A NAME="plans">Plans</A><template><a name="team"></a></template><input name="contact"><a name="pricing ">Pricing</a>' ] ),
+				$this->element( 'rtx002', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<a href="#x" name=\'deep\'>Deep</a><input name="map"><a data-name="news"></a>' ] ),
+				$this->element( 'btn080', 'button', $link( '#faq.v2' ) ),
+				$this->element( 'btn081', 'button', $link( '#plans' ) ),
+				$this->element( 'btn082', 'button', $link( '#team' ) ),
+				$this->element( 'btn083', 'button', $link( '#contact' ) ),
+				$this->element( 'btn084', 'button', $link( '#pricing' ) ),
+				$this->element( 'btn085', 'button', $link( '#deep' ) ),
+				$this->element( 'btn086', 'button', $link( '#map' ) ),
+				$this->element( 'btn087', 'button', $link( '#news' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn082', 'btn083', 'btn084', 'btn086', 'btn087' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A button to #faq.v2 passed with no matching id because a fragment with punctuation was skipped (#676).
 	 *
 	 * @return void
