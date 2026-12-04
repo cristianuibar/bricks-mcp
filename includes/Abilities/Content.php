@@ -1215,12 +1215,13 @@ final class Content implements Module {
 	/**
 	 * Check the post's page template against the theme this request loaded and reset one it lacks to default, in one transaction.
 	 *
-	 * @param int  $post_id   Post ID.
-	 * @param bool $may_write Whether an invalid template may be written; false reports it failed.
+	 * @param int    $post_id   Post ID.
+	 * @param bool   $may_write Whether an invalid template may be written; false reports it failed.
+	 * @param string $original  Template this request read before it saved the status, the only one it may reset.
 	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, reset, failed, vetoed, retry or unknown.
 	 * @throws \Throwable A template callback's error, after the transaction is rolled back.
 	 */
-	private function reset_page_template( int $post_id, bool $may_write ): array|\WP_Error {
+	private function reset_page_template( int $post_id, bool $may_write, string $original ): array|\WP_Error {
 		global $wpdb;
 
 		$errors = count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? [] ) );
@@ -1257,13 +1258,20 @@ final class Content implements Module {
 		$wpdb->query( 'SAVEPOINT bricks_mcp_template_reset' );
 
 		try {
-			$result = $this->locked_page_template_reset( $post_id, $token, $may_write, static fn(): bool => count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? [] ) ) !== $errors );
+			$result = $this->locked_page_template_reset( $post_id, $token, $may_write, $original, static fn(): bool => count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? [] ) ) !== $errors );
 		} catch ( \Throwable $error ) {
 			$wpdb->query( 'ROLLBACK' );
 			throw $error;
 		}
 
-		$committed = false !== $wpdb->query( 'COMMIT' ) && $token === $wpdb->get_var( 'SELECT @bricks_mcp_template_reset' );
+		// A written reset that could not be undone is rolled back with the whole transaction, never committed.
+		$undo      = ! is_wp_error( $result ) && 'undo' === $result['outcome'];
+		$committed = ! $undo && false !== $wpdb->query( 'COMMIT' ) && $token === $wpdb->get_var( 'SELECT @bricks_mcp_template_reset' );
+
+		if ( $undo ) {
+			$wpdb->query( 'ROLLBACK' );
+			$result['outcome'] = 'retry';
+		}
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
 		if ( ! is_wp_error( $result ) && 'written' === $result['outcome'] ) {
@@ -1281,16 +1289,17 @@ final class Content implements Module {
 	 * @param int      $post_id   Post ID.
 	 * @param string   $token     Value of @bricks_mcp_template_reset on this connection.
 	 * @param bool     $may_write Whether an invalid template may be written.
+	 * @param string   $original  Template this request read before it saved the status, the only one it may reset.
 	 * @param callable $failed    Whether a query failed since the transaction began.
-	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, failed, vetoed, retry or written.
+	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, failed, vetoed, retry, written or undo.
 	 */
-	private function locked_page_template_reset( int $post_id, string $token, bool $may_write, callable $failed ): array|\WP_Error {
+	private function locked_page_template_reset( int $post_id, string $token, bool $may_write, string $original, callable $failed ): array|\WP_Error {
 		global $wpdb;
 
 		$query = [
 			'post'  => $wpdb->prepare( "SELECT * FROM {$wpdb->posts} WHERE ID = %d", $post_id ),
 			'meta'  => $wpdb->prepare( "SELECT meta_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d ORDER BY meta_id", $post_id ),
-			'terms' => $wpdb->prepare( "SELECT t.*, tt.* FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d ORDER BY tt.term_taxonomy_id", $post_id ),
+			'terms' => $wpdb->prepare( "SELECT t.*, tt.*, tr.term_order FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d ORDER BY tt.term_taxonomy_id", $post_id ),
 			'theme' => $wpdb->prepare( "SELECT ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS stylesheet, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS template", 'stylesheet', 'template' ),
 		];
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- every read must lock its rows in this transaction, which the object cache cannot do; the queries are prepared above.
@@ -1406,6 +1415,12 @@ final class Content implements Module {
 			return $result;
 		}
 
+		// Another request selected this template after this one read the post, and checked it against options this request may
+		// hold stale, such as a new front page, so it is kept: only the template this request found is reset.
+		if ( $template !== $original ) {
+			return $result;
+		}
+
 		if ( ! $may_write || $template !== $stored ) {
 			return [ 'outcome' => 'failed' ] + $result;
 		}
@@ -1423,9 +1438,9 @@ final class Content implements Module {
 
 		$row->meta_value = (string) maybe_serialize( $default );
 
+		// What the check read changed after the write, so undo it; when the undo fails too, the caller rolls everything back.
 		if ( maybe_serialize( $read() ) !== maybe_serialize( $state ) || $failed() ) {
-			$write( $row, $stored, $row->meta_value );
-			return $retry;
+			return $write( $row, $stored, $row->meta_value ) ? $retry : [ 'outcome' => 'undo' ] + $result;
 		}
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
 
@@ -1739,12 +1754,13 @@ final class Content implements Module {
 			);
 		}
 
+		$original = $template;
 		$reset    = false;
 		$template = '';
 		$vetoed   = false;
 
 		for ( $attempt = 1; ! $revision; ++$attempt ) {
-			$check = $this->reset_page_template( $post_id, ! $vetoed );
+			$check = $this->reset_page_template( $post_id, ! $vetoed, $original );
 
 			if ( is_wp_error( $check ) ) {
 				return $check;

@@ -581,18 +581,19 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$relationships = preg_quote( $this->term_relationships, '/' );
 			$taxonomy      = preg_quote( $this->term_taxonomy, '/' );
 			$terms         = preg_quote( $this->terms, '/' );
-			if ( ! preg_match( "/^\\s*SELECT\\s+t\\.\\*\\s*,\\s*tt\\.\\*\\s+FROM\\s+(?-i:{$relationships})\\s+AS\\s+tr\\s+INNER\\s+JOIN\\s+(?-i:{$taxonomy})\\s+AS\\s+tt\\s+ON\\s+tt\\.term_taxonomy_id\\s*=\\s*tr\\.term_taxonomy_id\\s+INNER\\s+JOIN\\s+(?-i:{$terms})\\s+AS\\s+t\\s+ON\\s+t\\.term_id\\s*=\\s*tt\\.term_id\\s+WHERE\\s+tr\\.object_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+tt\\.term_taxonomy_id\\s*$/i", (string) $query, $matches ) ) {
+			if ( ! preg_match( "/^\\s*SELECT\\s+t\\.\\*\\s*,\\s*tt\\.\\*(\\s*,\\s*tr\\.term_order)?\\s+FROM\\s+(?-i:{$relationships})\\s+AS\\s+tr\\s+INNER\\s+JOIN\\s+(?-i:{$taxonomy})\\s+AS\\s+tt\\s+ON\\s+tt\\.term_taxonomy_id\\s*=\\s*tr\\.term_taxonomy_id\\s+INNER\\s+JOIN\\s+(?-i:{$terms})\\s+AS\\s+t\\s+ON\\s+t\\.term_id\\s*=\\s*tt\\.term_id\\s+WHERE\\s+tr\\.object_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+tt\\.term_taxonomy_id\\s*$/i", (string) $query, $matches ) ) {
 				throw new LogicException( "Unsupported query: {$query}" );
 			}
-			foreach ( $GLOBALS['_bricks_mcp_test_object_terms'][ (int) $matches[1] ] ?? [] as $name => $term_ids ) {
-				foreach ( $term_ids as $term_id ) {
-					$rows[] = (object) [
+			// A post's terms are stored in their term_order, the position each holds in its taxonomy's list.
+			foreach ( $GLOBALS['_bricks_mcp_test_object_terms'][ (int) $matches[2] ] ?? [] as $name => $term_ids ) {
+				foreach ( array_values( $term_ids ) as $order => $term_id ) {
+					$rows[] = (object) ( [
 						'term_id'          => (string) $term_id,
 						'name'             => (string) $term_id,
 						'slug'             => (string) $term_id,
 						'term_taxonomy_id' => (string) $term_id,
 						'taxonomy'         => (string) $name,
-					];
+					] + ( '' === $matches[1] ? [] : [ 'term_order' => (string) $order ] ) );
 				}
 			}
 			usort( $rows, static fn( object $a, object $b ): int => (int) $a->term_taxonomy_id <=> (int) $b->term_taxonomy_id );
