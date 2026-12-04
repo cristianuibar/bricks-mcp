@@ -1187,8 +1187,9 @@ final class Quality implements Module {
 			return [];
 		}
 
-		// Text HTML that could not be parsed may hold the target, so a fragment that is a whole id value in it is not reported; data-id, id="faq-old" or id="faq " does not hold #faq.
-		$quoted = preg_quote( $fragment, '/' );
+		// Text HTML that could not be parsed may hold the target, so a fragment that is a whole id value in it is not reported; data-id, id="faq-old", id="faq " or id="FAQ" does not hold #faq.
+		// Attribute names are case-insensitive, but the browser matches the value case-sensitively, so only the value turns case-sensitivity back on.
+		$quoted = '(?-i:' . preg_quote( $fragment, '/' ) . ')';
 		$target = '/(?<![\w-])id\s*=\s*(?:(["\'])' . $quoted . '(?:\1|\z)|' . $quoted . '(?=[\s>]|\z))/i';
 
 		if ( [] !== array_filter( $labels['unchecked'] ?? [], static fn( string $html ): bool => 1 === preg_match( $target, html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) ) {

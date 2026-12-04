@@ -1121,6 +1121,34 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * In text HTML that could not be parsed, id="FAQ" or <a name="FAQ"> let a button to #faq pass, although the browser matches the fragment case-sensitively (#779).
+	 *
+	 * @return void
+	 */
+	public function test_fragment_matching_unparsed_html_only_in_another_case_is_still_a_warning(): void {
+		$link = static fn( string $url ): array => [
+			'text' => 'Jump',
+			'link' => [
+				'type' => 'external',
+				'url'  => $url,
+			],
+		];
+		$this->fake_elements(
+			[
+				$this->element( 'rtx001', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<h2 ID="FAQ">Questions</h2><b id=\'Plans\'></b><i id=TEAM></i><A NAME="News"></A><p id="Contact"></p><a name="Map"></a>' ] ),
+				$this->element( 'btn090', 'button', $link( '#faq' ) ),
+				$this->element( 'btn091', 'button', $link( '#plans' ) ),
+				$this->element( 'btn092', 'button', $link( '#team' ) ),
+				$this->element( 'btn093', 'button', $link( '#news' ) ),
+				$this->element( 'btn094', 'button', $link( '#Contact' ) ),
+				$this->element( 'btn095', 'button', $link( '#Map' ) ),
+			]
+		);
+
+		$this->assertSame( [ 'dangling_fragment' => [ 'btn090', 'btn091', 'btn092', 'btn093' ] ], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A button to #faq passed when its only matching heading was inside a template element, whose content the browser never renders (#738).
 	 *
 	 * @return void
