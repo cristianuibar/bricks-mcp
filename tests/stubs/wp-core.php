@@ -467,12 +467,13 @@ if ( ! class_exists( 'wpdb' ) ) {
 				$post = $GLOBALS['_bricks_mcp_test_posts'][ (int) $matches[1] ] ?? null;
 				return null === $post ? null : clone $post;
 			}
-			$value = "\\(\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:{$option})\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s*\\)";
-			if ( preg_match( "/^\\s*SELECT\\s+{$value}\\s+AS\\s+stylesheet\\s*,\\s*{$value}\\s+AS\\s+template\\s*$/i", $query, $matches ) ) {
-				return (object) [
-					'stylesheet' => $this->stored_option_row( stripslashes( $matches[1] ) )?->option_value,
-					'template'   => $this->stored_option_row( stripslashes( $matches[2] ) )?->option_value,
-				];
+			$value = "\\(\\s*SELECT\\s+option_value\\s+FROM\\s+(?-i:{$option})\\s+WHERE\\s+option_name\\s*=\\s*{$quoted}\\s*\\)\\s+AS\\s+(\\w+)";
+			if ( preg_match( "/^\\s*SELECT\\s+{$value}(\\s*,\\s*{$value})*\\s*$/i", $query ) && preg_match_all( "/{$value}/i", $query, $matches, PREG_SET_ORDER ) ) {
+				$row = [];
+				foreach ( $matches as [ , $name, $alias ] ) {
+					$row[ $alias ] = $this->stored_option_row( stripslashes( $name ) )?->option_value;
+				}
+				return (object) $row;
 			}
 			if ( preg_match( "/^\\s*SELECT\\s+meta_value\\s+AS\\s+option_value\\s+FROM\\s+(?-i:{$site})\\s+WHERE\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+site_id\\s*=\\s*(\\d+)\\s+LIMIT\\s+1\\s*$/i", $query, $matches ) ) {
 				return $this->stored_option_row( stripslashes( $matches[1] ) );
@@ -540,10 +541,10 @@ if ( ! class_exists( 'wpdb' ) ) {
 				return 0;
 			}
 			// Like MySQL, a user variable another connection never set is NULL and matches nothing.
-			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+SET\\s+meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+meta_id\\s*=\\s*(\\d+)\\s+AND\\s+{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s+AND\\s+@(\\w+)\\s*=\\s*{$quoted}\\s*$/i", $query, $matches ) ) {
-				[ $post_id, $meta_key ] = $this->meta_row( (int) $matches[2] );
-				$value                  = maybe_unserialize( stripslashes( $matches[1] ) );
-				if ( null === $meta_key || ( $this->session[ $matches[4] ] ?? null ) !== stripslashes( $matches[5] ) || (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) !== stripslashes( $matches[3] ) || $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] === $value ) {
+			if ( preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+AS\\s+m\\s+INNER\\s+JOIN\\s+\\(\\s*SELECT\\s+(.+)\\s+AS\\s+fingerprint\\s+LIMIT\\s+1\\s*\\)\\s+AS\\s+checked\\s+ON\\s+checked\\.fingerprint\\s*=\\s*{$quoted}\\s+SET\\s+m\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+m\\.meta_id\\s*=\\s*(\\d+)\\s+AND\\s+{$utf8( 'm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s+AND\\s+@(\\w+)\\s*=\\s*{$quoted}\\s*$/is", $query, $matches ) ) {
+				[ $post_id, $meta_key ] = $this->meta_row( (int) $matches[4] );
+				$value                  = maybe_unserialize( stripslashes( $matches[3] ) );
+				if ( null === $meta_key || $this->fingerprint( $matches[1] ) !== stripslashes( $matches[2] ) || ( $this->session[ $matches[6] ] ?? null ) !== stripslashes( $matches[7] ) || (string) maybe_serialize( $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] ) !== stripslashes( $matches[5] ) || $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] === $value ) {
 					return 0;
 				}
 				$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = $value;
@@ -573,31 +574,67 @@ if ( ! class_exists( 'wpdb' ) ) {
 		 */
 		public function get_results( ?string $query = null, string $output = 'OBJECT' ): array {
 			unset( $output );
-			$table  = preg_quote( $this->postmeta, '/' );
-			$rows   = [];
+			$table = preg_quote( $this->postmeta, '/' );
 			if ( preg_match( "/^\\s*SELECT\\s+meta_id\\s*,\\s*meta_key\\s*,\\s*meta_value\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+meta_id(\\s+FOR\\s+UPDATE)?\\s*$/i", (string) $query, $matches ) ) {
 				return $this->meta_rows( (int) $matches[1] );
 			}
 			$relationships = preg_quote( $this->term_relationships, '/' );
 			$taxonomy      = preg_quote( $this->term_taxonomy, '/' );
 			$terms         = preg_quote( $this->terms, '/' );
-			if ( ! preg_match( "/^\\s*SELECT\\s+t\\.\\*\\s*,\\s*tt\\.\\*(\\s*,\\s*tr\\.term_order)?\\s+FROM\\s+(?-i:{$relationships})\\s+AS\\s+tr\\s+INNER\\s+JOIN\\s+(?-i:{$taxonomy})\\s+AS\\s+tt\\s+ON\\s+tt\\.term_taxonomy_id\\s*=\\s*tr\\.term_taxonomy_id\\s+INNER\\s+JOIN\\s+(?-i:{$terms})\\s+AS\\s+t\\s+ON\\s+t\\.term_id\\s*=\\s*tt\\.term_id\\s+WHERE\\s+tr\\.object_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+tt\\.term_taxonomy_id\\s*$/i", (string) $query, $matches ) ) {
+			if ( ! preg_match( "/^\\s*SELECT\\s+t\\.\\*\\s*,\\s*tt\\.\\*\\s*,\\s*tr\\.term_order\\s+FROM\\s+(?-i:{$relationships})\\s+AS\\s+tr\\s+INNER\\s+JOIN\\s+(?-i:{$taxonomy})\\s+AS\\s+tt\\s+ON\\s+tt\\.term_taxonomy_id\\s*=\\s*tr\\.term_taxonomy_id\\s+INNER\\s+JOIN\\s+(?-i:{$terms})\\s+AS\\s+t\\s+ON\\s+t\\.term_id\\s*=\\s*tt\\.term_id\\s+WHERE\\s+tr\\.object_id\\s*=\\s*(\\d+)\\s+ORDER\\s+BY\\s+tt\\.term_taxonomy_id\\s*$/i", (string) $query, $matches ) ) {
 				throw new LogicException( "Unsupported query: {$query}" );
 			}
+			return $this->term_rows( (int) $matches[1] );
+		}
+
+		/**
+		 * @param int $post_id Post ID.
+		 * @return array<int, object>
+		 */
+		protected function term_rows( int $post_id ): array {
+			$rows = [];
 			// A post's terms are stored in their term_order, the position each holds in its taxonomy's list.
-			foreach ( $GLOBALS['_bricks_mcp_test_object_terms'][ (int) $matches[2] ] ?? [] as $name => $term_ids ) {
+			foreach ( $GLOBALS['_bricks_mcp_test_object_terms'][ $post_id ] ?? [] as $name => $term_ids ) {
 				foreach ( array_values( $term_ids ) as $order => $term_id ) {
-					$rows[] = (object) ( [
+					$rows[] = (object) [
 						'term_id'          => (string) $term_id,
 						'name'             => (string) $term_id,
 						'slug'             => (string) $term_id,
 						'term_taxonomy_id' => (string) $term_id,
 						'taxonomy'         => (string) $name,
-					] + ( '' === $matches[1] ? [] : [ 'term_order' => (string) $order ] ) );
+						'term_order'       => (string) $order,
+					];
 				}
 			}
 			usort( $rows, static fn( object $a, object $b ): int => (int) $a->term_taxonomy_id <=> (int) $b->term_taxonomy_id );
 			return $rows;
+		}
+
+		/**
+		 * @param string $expression Fingerprint SQL expression.
+		 * @return string
+		 */
+		protected function fingerprint( string $expression ): string {
+			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
+			if ( ! preg_match( '/\sFROM\s+(?-i:' . preg_quote( $this->posts, '/' ) . ')\s+WHERE\s+ID\s*=\s*(\d+)\s/i', $expression, $post )
+				|| ! preg_match( '/\sFROM\s+(?-i:' . preg_quote( $this->postmeta, '/' ) . ')\s+WHERE\s+post_id\s*=\s*' . $post[1] . '\s/i', $expression )
+				|| ! preg_match( '/\sWHERE\s+tr\.object_id\s*=\s*' . $post[1] . '\s/i', $expression )
+				|| ! preg_match( '/\sFROM\s+(?-i:' . preg_quote( $this->options, '/' ) . ')\s+WHERE\s+option_name\s+IN\s*\(([^)]*)\)/i', $expression, $options ) ) {
+				throw new LogicException( "Unsupported fingerprint: {$expression}" );
+			}
+			preg_match_all( "/{$quoted}/", $options[1], $names );
+			$post_id = (int) $post[1];
+			$post    = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
+			return md5(
+				serialize(
+					[
+						null === $post ? null : get_object_vars( $post ),
+						$this->meta_rows( $post_id ),
+						$this->term_rows( $post_id ),
+						array_map( fn( string $name ): ?object => $this->stored_option_row( stripslashes( $name ) ), $names[1] ),
+					]
+				)
+			);
 		}
 
 		/**
@@ -615,6 +652,9 @@ if ( ! class_exists( 'wpdb' ) ) {
 			}
 			if ( preg_match( '/^\s*SELECT\s+@(\w+)\s*$/i', (string) $query, $matches ) ) {
 				return $this->session[ $matches[1] ] ?? null;
+			}
+			if ( preg_match( '/^\s*SELECT\s+(CONCAT_WS\s*\(.+\))\s*$/is', (string) $query, $matches ) ) {
+				return $this->fingerprint( $matches[1] );
 			}
 			throw new LogicException( "Unsupported query: {$query}" );
 		}

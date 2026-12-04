@@ -10,7 +10,7 @@ declare(strict_types=1);
 namespace {
 	if ( ! function_exists( 'get_current_blog_id' ) ) {
 		function get_current_blog_id(): int {
-			return 1;
+			return $GLOBALS['_bricks_mcp_test_blog_id'] ?? 1;
 		}
 	}
 

@@ -28,6 +28,11 @@ final class PageTemplateResetTest extends TestCase {
 	private array $filters = [];
 
 	/**
+	 * @var array<string, string>
+	 */
+	private array $front_page = [];
+
+	/**
 	 * @return void
 	 */
 	protected function setUp(): void {
@@ -69,8 +74,16 @@ final class PageTemplateResetTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
+		global $wpdb;
+
 		foreach ( $this->filters as [ $hook, $callback ] ) {
 			remove_filter( $hook, $callback );
+		}
+		foreach ( $this->front_page as $name => $value ) {
+			$wpdb->update( $wpdb->options, [ 'option_value' => $value ], [ 'option_name' => $name ] );
+		}
+		if ( $this->front_page ) {
+			wp_cache_delete( 'alloptions', 'options' );
 		}
 		if ( $this->page_id ) {
 			wp_delete_post( $this->page_id, true );
@@ -270,8 +283,6 @@ final class PageTemplateResetTest extends TestCase {
 	}
 
 	/**
-	 * A featured image a callback saves on this connection just before the reset write makes the reset roll back and recheck.
-	 *
 	 * @return void
 	 */
 	public function test_publishing_keeps_a_page_template_made_valid_on_this_connection_before_the_write(): void {
@@ -304,6 +315,85 @@ final class PageTemplateResetTest extends TestCase {
 		$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_message() : '' );
 		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
 		$this->assertSame( 'hero.php', $this->stored_template() );
+		$this->assertSame( '20', $this->stored_meta( '_thumbnail_id' ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_publishing_keeps_a_page_template_an_image_saved_once_during_the_reset_validates(): void {
+		$page_id = $this->page_id;
+		$saved   = false;
+		$this->add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) use ( $page_id, &$saved ) {
+				if ( ! $saved && $page_id === (int) $object_id && '_wp_page_template' === $meta_key ) {
+					$saved = true;
+					update_post_meta( $page_id, '_thumbnail_id', 20 );
+				}
+				return $check;
+			},
+			3
+		);
+		$this->add_filter(
+			'query',
+			static fn( string $query ): string => preg_match( "/^\\s*UPDATE\\s.+\\sSET\\s+(m\\.)?meta_value\\s*=\\s*'hero\\.php'/is", $query ) ? "{$query} AND 0 = 1" : $query,
+			1
+		);
+
+		$result = $this->publish();
+
+		$this->assertTrue( $saved, 'The reset never ran its update_post_metadata filter.' );
+		$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_message() : '' );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'hero.php', $this->stored_template() );
+		$this->assertSame( '20', $this->stored_meta( '_thumbnail_id' ) );
+	}
+
+	/**
+	 * @return void
+	 */
+	public function test_publishing_checks_the_page_template_against_a_front_page_another_request_set(): void {
+		global $wpdb;
+
+		$page_id          = $this->page_id;
+		$this->front_page = [
+			'show_on_front' => (string) get_option( 'show_on_front' ),
+			'page_on_front' => (string) get_option( 'page_on_front' ),
+		];
+		update_post_meta( $page_id, '_wp_page_template', 'front.php' );
+		$this->add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( $post && 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $post->ID ) {
+					$templates['front.php'] = 'Front page';
+				}
+				return $templates;
+			},
+			3
+		);
+		$other = $this->other_connection();
+		$raced = false;
+		$this->add_filter(
+			'query',
+			static function ( string $query ) use ( $wpdb, $other, $page_id, &$raced ): string {
+				if ( ! $raced && str_starts_with( $query, 'SET @bricks_mcp_template_reset' ) ) {
+					$raced = true;
+					$other->query( "UPDATE {$wpdb->options} SET option_value = 'page' WHERE option_name = 'show_on_front'" );
+					$other->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %d WHERE option_name = 'page_on_front'", $page_id ) );
+				}
+				return $query;
+			},
+			1
+		);
+
+		$result = $this->publish();
+
+		$this->assertTrue( $raced, 'The reset never set its session token.' );
+		$this->assertSame( $this->front_page['page_on_front'], (string) get_option( 'page_on_front' ) );
+		$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_message() : '' );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'front.php', $this->stored_template() );
 	}
 
 	/**
@@ -349,10 +439,7 @@ final class PageTemplateResetTest extends TestCase {
 	 * @return \ArrayObject<int, bool> Per attempt, whether the write waited for a lock and gave up.
 	 */
 	private function contend_during_check( string $sql ): \ArrayObject {
-		global $wpdb;
-
-		[ $host, $port, $socket ] = $wpdb->parse_db_host( DB_HOST );
-		$other                    = new \mysqli( $host, DB_USER, DB_PASSWORD, DB_NAME, $port ? (int) $port : 3306, $socket );
+		$other = $this->other_connection();
 		$other->query( 'SET SESSION innodb_lock_wait_timeout = 1' );
 		$blocked = new \ArrayObject();
 		$this->add_filter(
@@ -365,6 +452,17 @@ final class PageTemplateResetTest extends TestCase {
 		);
 
 		return $blocked;
+	}
+
+	/**
+	 * @return \mysqli
+	 */
+	private function other_connection(): \mysqli {
+		global $wpdb;
+
+		[ $host, $port, $socket ] = $wpdb->parse_db_host( DB_HOST );
+
+		return new \mysqli( $host, DB_USER, DB_PASSWORD, DB_NAME, $port ? (int) $port : 3306, $socket );
 	}
 
 	/**
@@ -383,9 +481,17 @@ final class PageTemplateResetTest extends TestCase {
 	 * @return string|null
 	 */
 	private function stored_template(): ?string {
+		return $this->stored_meta( '_wp_page_template' );
+	}
+
+	/**
+	 * @param string $key Meta key.
+	 * @return string|null
+	 */
+	private function stored_meta( string $key ): ?string {
 		global $wpdb;
 
-		return $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_wp_page_template'", $this->page_id ) );
+		return $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s", $this->page_id, $key ) );
 	}
 
 	/**

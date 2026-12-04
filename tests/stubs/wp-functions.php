@@ -130,7 +130,32 @@ if ( ! function_exists( 'get_option' ) ) {
 		if ( 'bricks_mcp_settings' === $option && ! array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
 			return $GLOBALS['_bricks_mcp_test_settings'] ?: $default;
 		}
+		$pre = apply_filters( "pre_option_{$option}", false, $option, $default );
+		if ( false !== $pre ) {
+			return $pre;
+		}
+		if ( 1 !== get_current_blog_id() ) {
+			return $GLOBALS['_bricks_mcp_test_blog_options'][ get_current_blog_id() ][ $option ] ?? $default;
+		}
+		$alloptions = wp_load_alloptions();
+		if ( isset( $alloptions[ $option ] ) ) {
+			return maybe_unserialize( $alloptions[ $option ] );
+		}
 		return array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ? $GLOBALS['_bricks_mcp_test_options'][ $option ] : $default;
+	}
+}
+
+if ( ! function_exists( 'wp_load_alloptions' ) ) {
+	/**
+	 * @return array<string, mixed>
+	 */
+	function wp_load_alloptions(): array {
+		$alloptions = apply_filters( 'pre_wp_load_alloptions', null, false );
+		if ( is_array( $alloptions ) ) {
+			return $alloptions;
+		}
+		$alloptions = wp_cache_get( 'alloptions', 'options' );
+		return (array) apply_filters( 'alloptions', is_array( $alloptions ) ? $alloptions : [] );
 	}
 }
 
@@ -509,6 +534,18 @@ if ( ! function_exists( 'add_filter' ) ) {
 	function add_filter( string $hook_name, callable $callback, int $priority = 10, int $accepted_args = 1 ): bool {
 		$GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ][] = [ $callback, $accepted_args ];
 		return true;
+	}
+}
+
+if ( ! function_exists( 'remove_filter' ) ) {
+	function remove_filter( string $hook_name, callable|string|array $callback, int $priority = 10 ): bool {
+		foreach ( $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ] ?? [] as $index => $registered ) {
+			if ( $callback === $registered[0] ) {
+				unset( $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ][ $index ] );
+				return true;
+			}
+		}
+		return false;
 	}
 }
 

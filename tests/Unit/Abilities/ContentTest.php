@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['get_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['get_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['pre_wp_load_alloptions'], $GLOBALS['_bricks_mcp_test_hooks']['pre_option_page_on_front'] );
 	}
 
 	/**
@@ -1690,6 +1690,7 @@ final class ContentTest extends TestCase {
 						'query'     => $query,
 						'error_str' => 'Deadlock found when trying to get lock; try restarting transaction',
 					];
+					parent::query( 'ROLLBACK' );
 					return [];
 				}
 				return parent::get_results( $query, $output );
@@ -2286,9 +2287,6 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * A term order a callback changes inside the reset makes the written reset undo, so a template valid for the new first term
-	 * is kept.
-	 *
 	 * @return void
 	 */
 	public function test_status_change_keeps_a_page_template_a_callback_validates_by_term_order(): void {
@@ -2335,15 +2333,13 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * When undoing a written reset fails, the transaction is rolled back instead of committed, so a template a featured image
-	 * made valid meanwhile is never left reset.
-	 *
 	 * @return void
 	 */
-	public function test_status_change_rolls_back_a_reset_it_could_not_undo(): void {
+	public function test_status_change_keeps_a_page_template_an_image_saved_once_during_the_reset_validates(): void {
 		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
 		update_post_meta( self::POST_ID, '_thumbnail_id', '0' );
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$saved                                   = false;
 		add_filter(
 			'theme_page_templates',
 			static function ( array $templates, $theme, $post ): array {
@@ -2357,9 +2353,9 @@ final class ContentTest extends TestCase {
 		);
 		add_filter(
 			'update_post_metadata',
-			static function ( $check, $object_id, $meta_key ) {
-				// A metadata callback sets the featured image that makes hero.php valid.
-				if ( '_wp_page_template' === $meta_key ) {
+			static function ( $check, $object_id, $meta_key ) use ( &$saved ) {
+				if ( ! $saved && '_wp_page_template' === $meta_key ) {
+					$saved = true;
 					$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['_thumbnail_id'] = '20';
 				}
 				return $check;
@@ -2369,12 +2365,176 @@ final class ContentTest extends TestCase {
 		);
 		$previous        = $GLOBALS['wpdb'];
 		$GLOBALS['wpdb'] = new class() extends \wpdb {
-			private bool $interrupted = false;
+			public function query( string $query ): int|false {
+				return preg_match( "/^\\s*UPDATE\\s.+\\sSET\\s+(m\\.)?meta_value\\s*=\\s*'hero\\.php'/is", $query ) ? false : parent::query( $query );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+		$this->assertSame( '20', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_thumbnail_id'] );
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function stale_front_page_reads(): array {
+		return [
+			'cached alloptions'                    => [ 'cache' ],
+			'pre_wp_load_alloptions callback'      => [ 'alloptions' ],
+			'pre_option callback names this page' => [ 'pre_option' ],
+		];
+	}
+
+	/**
+	 * @param string $read Where this request reads the front page: a stale cache, a stale pre_wp_load_alloptions answer, or a pre_option_page_on_front callback that names this page while another is stored.
+	 * @return void
+	 */
+	#[DataProvider( 'stale_front_page_reads' )]
+	public function test_status_change_checks_the_page_template_against_the_stored_front_page( string $read ): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( $post && 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $post->ID ) {
+					$templates['front.php'] = 'Front page';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'front.php' );
+		$GLOBALS['_bricks_mcp_test_options']['show_on_front'] = 'page';
+		$GLOBALS['_bricks_mcp_test_options']['page_on_front'] = (string) self::POST_ID;
+		$stale = [
+			'show_on_front' => 'posts',
+			'page_on_front' => '0',
+		];
+		if ( 'alloptions' === $read ) {
+			add_filter( 'pre_wp_load_alloptions', static fn() => $stale );
+		} elseif ( 'pre_option' === $read ) {
+			$GLOBALS['_bricks_mcp_test_options']['page_on_front'] = '999';
+			add_filter( 'pre_option_page_on_front', static fn() => (string) self::POST_ID );
+		} else {
+			wp_cache_set( 'alloptions', $stale, 'options' );
+		}
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'front.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A theme that reads another site's front page while it checks this one sees that site's option, not this site's locked one.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_page_template_against_another_sites_front_page(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters']             = true;
+		$GLOBALS['_bricks_mcp_test_options']['show_on_front'] = 'posts';
+		$GLOBALS['_bricks_mcp_test_blog_options'][2]          = [ 'show_on_front' => 'page' ];
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates ): array {
+				$GLOBALS['_bricks_mcp_test_blog_id'] = 2;
+				$main                                = get_option( 'show_on_front' );
+				$GLOBALS['_bricks_mcp_test_blog_id'] = 1;
+				if ( 'page' === $main ) {
+					$templates['front.php'] = 'Front page';
+				}
+				return $templates;
+			}
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'front.php' );
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			unset( $GLOBALS['_bricks_mcp_test_blog_options'], $GLOBALS['_bricks_mcp_test_blog_id'] );
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'front.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function lost_transactions(): array {
+		return [
+			'COMMIT fails'                   => [ '/^\s*COMMIT\s*$/i' ],
+			'deadlock before a no-op COMMIT' => [ '/^\s*UPDATE\s/i' ],
+		];
+	}
+
+	/**
+	 * @param string $aborting Pattern of the query whose failure rolls back the whole transaction.
+	 * @return void
+	 */
+	#[DataProvider( 'lost_transactions' )]
+	public function test_status_change_only_checks_the_page_template_after_losing_an_image_saved_during_the_check( string $aborting ): void {
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		update_post_meta( self::POST_ID, '_thumbnail_id', '0' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$saved                                   = false;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ) use ( &$saved ): array {
+				if ( $post && 20 === (int) get_post_meta( $post->ID, '_thumbnail_id', true ) ) {
+					$templates['hero.php'] = 'Hero';
+				}
+				if ( $post && ! $saved ) {
+					$saved = true;
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $post->ID ]['_thumbnail_id'] = '20';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class( $aborting ) extends \wpdb {
+			private bool $aborted = false;
+
+			public function __construct( private string $aborting ) {}
 
 			public function query( string $query ): int|false {
-				// The UPDATE that writes hero.php back fails once, as a lock wait timeout rolls back only that statement.
-				if ( ! $this->interrupted && preg_match( "/^\\s*UPDATE\\s.+\\sSET\\s+meta_value\\s*=\\s*'hero\\.php'/i", $query ) ) {
-					$this->interrupted = true;
+				if ( ! $this->aborted && preg_match( $this->aborting, $query ) ) {
+					$this->aborted            = true;
+					$GLOBALS['EZSQL_ERROR'][] = [
+						'query'     => $query,
+						'error_str' => 'Deadlock found when trying to get lock; try restarting transaction',
+					];
+					parent::query( 'ROLLBACK' );
 					return false;
 				}
 				return parent::query( $query );
@@ -2393,9 +2553,9 @@ final class ContentTest extends TestCase {
 			$GLOBALS['wpdb'] = $previous;
 		}
 
-		$this->assertIsArray( $result );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
-		$this->assertSame( 'hero.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
 	}
 
 	/**

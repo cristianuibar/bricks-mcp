@@ -1218,7 +1218,7 @@ final class Content implements Module {
 	 * @param int    $post_id   Post ID.
 	 * @param bool   $may_write Whether an invalid template may be written; false reports it failed.
 	 * @param string $original  Template this request read before it saved the status, the only one it may reset.
-	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, reset, failed, vetoed, retry or unknown.
+	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, reset, failed, vetoed, unlocked, retry or unknown.
 	 * @throws \Throwable A template callback's error, after the transaction is rolled back.
 	 */
 	private function reset_page_template( int $post_id, bool $may_write, string $original ): array|\WP_Error {
@@ -1264,21 +1264,25 @@ final class Content implements Module {
 			throw $error;
 		}
 
-		// A written reset that could not be undone is rolled back with the whole transaction, never committed.
-		$undo      = ! is_wp_error( $result ) && 'undo' === $result['outcome'];
-		$committed = ! $undo && false !== $wpdb->query( 'COMMIT' ) && $token === $wpdb->get_var( 'SELECT @bricks_mcp_template_reset' );
-
-		if ( $undo ) {
-			$wpdb->query( 'ROLLBACK' );
-			$result['outcome'] = 'retry';
-		}
+		$alive     = false !== $wpdb->query( 'RELEASE SAVEPOINT bricks_mcp_template_reset' );
+		$committed = false !== $wpdb->query( 'COMMIT' ) && $alive && $token === $wpdb->get_var( 'SELECT @bricks_mcp_template_reset' );
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
-		if ( ! is_wp_error( $result ) && 'written' === $result['outcome'] ) {
-			$result['outcome'] = $committed ? 'reset' : 'unknown';
-			wp_cache_delete( $post_id, 'post_meta' );
-			wp_cache_set_posts_last_changed();
+		if ( is_wp_error( $result ) ) {
+			return $result;
 		}
+
+		if ( ! $committed && in_array( $result['outcome'], [ 'retry', 'written' ], true ) ) {
+			$result['outcome'] = 'unknown';
+			wp_cache_delete( $post_id, 'posts' );
+		} elseif ( 'written' === $result['outcome'] ) {
+			$result['outcome'] = 'reset';
+		} else {
+			return $result;
+		}
+
+		wp_cache_delete( $post_id, 'post_meta' );
+		wp_cache_set_posts_last_changed();
 
 		return $result;
 	}
@@ -1291,36 +1295,52 @@ final class Content implements Module {
 	 * @param bool     $may_write Whether an invalid template may be written.
 	 * @param string   $original  Template this request read before it saved the status, the only one it may reset.
 	 * @param callable $failed    Whether a query failed since the transaction began.
-	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, failed, vetoed, retry, written or undo.
+	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, failed, vetoed, unlocked, retry or written.
 	 */
 	private function locked_page_template_reset( int $post_id, string $token, bool $may_write, string $original, callable $failed ): array|\WP_Error {
 		global $wpdb;
 
-		$query = [
-			'post'  => $wpdb->prepare( "SELECT * FROM {$wpdb->posts} WHERE ID = %d", $post_id ),
-			'meta'  => $wpdb->prepare( "SELECT meta_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d ORDER BY meta_id", $post_id ),
-			'terms' => $wpdb->prepare( "SELECT t.*, tt.*, tr.term_order FROM {$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d ORDER BY tt.term_taxonomy_id", $post_id ),
-			'theme' => $wpdb->prepare( "SELECT ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS stylesheet, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS template", 'stylesheet', 'template' ),
+		$options     = [ 'stylesheet', 'template', 'show_on_front', 'page_on_front', 'page_for_posts' ];
+		$from        = [
+			'post'  => $wpdb->prepare( "{$wpdb->posts} WHERE ID = %d", $post_id ),
+			'meta'  => $wpdb->prepare( "{$wpdb->postmeta} WHERE post_id = %d", $post_id ),
+			'terms' => $wpdb->prepare( "{$wpdb->term_relationships} AS tr INNER JOIN {$wpdb->term_taxonomy} AS tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} AS t ON t.term_id = tt.term_id WHERE tr.object_id = %d", $post_id ),
+			// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the five option names are spread into the five placeholders.
+			'theme' => $wpdb->prepare( "{$wpdb->options} WHERE option_name IN ( %s, %s, %s, %s, %s )", ...$options ),
 		];
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- every read must lock its rows in this transaction, which the object cache cannot do; the queries are prepared above.
-		$write = static fn( object $row, string $value, string $stored ): bool => 1 === $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE meta_id = %d AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY ) AND @bricks_mcp_template_reset = %s", $value, $row->meta_id, $stored, $token ) );
-
-		$read = static fn(): array => [
-			'post'  => $wpdb->get_row( $query['post'] ),
-			'meta'  => (array) $wpdb->get_results( $query['meta'] ),
-			'terms' => (array) $wpdb->get_results( $query['terms'] ),
-			'theme' => $wpdb->get_row( $query['theme'] ),
+		$query       = [
+			'post'  => "SELECT * FROM {$from['post']}",
+			'meta'  => "SELECT meta_id, meta_key, meta_value FROM {$from['meta']} ORDER BY meta_id",
+			'terms' => "SELECT t.*, tt.*, tr.term_order FROM {$from['terms']} ORDER BY tt.term_taxonomy_id",
+			// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the five option names are spread into the five placeholders.
+			'theme' => $wpdb->prepare( "SELECT ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS stylesheet, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS template, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS show_on_front, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS page_on_front, ( SELECT option_value FROM {$wpdb->options} WHERE option_name = %s ) AS page_for_posts", ...$options ),
 		];
-
+		$hash        = static fn( string $columns, string $table ): string => "( SELECT CONCAT( COUNT(*), ':', BIT_XOR( CAST( CONV( LEFT( MD5( CONCAT_WS( 0x1f, {$columns} ) ), 16 ), 16, 10 ) AS UNSIGNED ) ) ) FROM {$table} )";
+		$fingerprint = 'CONCAT_WS( 0x1f, ' . implode(
+			', ',
+			[
+				$hash( 'ID, post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, to_ping, pinged, post_modified, post_modified_gmt, post_content_filtered, post_parent, guid, menu_order, post_type, post_mime_type, comment_count', $from['post'] ),
+				$hash( 'meta_id, ISNULL( meta_key ), meta_key, ISNULL( meta_value ), meta_value', $from['meta'] ),
+				$hash( 't.term_id, t.name, t.slug, t.term_group, tt.term_taxonomy_id, tt.term_id, tt.taxonomy, tt.description, tt.parent, tt.count, tr.term_order', $from['terms'] ),
+				$hash( 'option_name, option_value', $from['theme'] ),
+			]
+		) . ' )';
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- every read must lock its rows in this transaction, which the object cache cannot do; the queries are prepared above.
 		$wpdb->get_var( $query['post'] . ' FOR UPDATE' );
 		$wpdb->get_results( $query['meta'] . ' FOR UPDATE' );
-		$state = $read();
+		$state = [
+			'fingerprint' => $wpdb->get_var( "SELECT {$fingerprint}" ),
+			'post'        => $wpdb->get_row( $query['post'] ),
+			'meta'        => (array) $wpdb->get_results( $query['meta'] ),
+			'terms'       => (array) $wpdb->get_results( $query['terms'] ),
+			'theme'       => $wpdb->get_row( $query['theme'] ),
+		];
 
 		if ( $failed() || null === $state['theme'] ) {
 			return [
 				'status'   => '',
 				'template' => '',
-				'outcome'  => 'retry',
+				'outcome'  => 'unlocked',
 			];
 		}
 
@@ -1343,9 +1363,29 @@ final class Content implements Module {
 			return $result;
 		}
 
+		$pinned = array_filter( array_diff_key( (array) $state['theme'], array_flip( [ 'stylesheet', 'template' ] ) ), 'is_string' );
+		$blog   = get_current_blog_id();
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as get_option() does.
+		$pin   = static fn( $pre, string $name ): mixed => false !== $pre || get_current_blog_id() !== $blog ? $pre : apply_filters( "option_{$name}", maybe_unserialize( $pinned[ $name ] ), $name );
+		$check = static function () use ( $post_id, $stylesheet, $pinned, $pin ): array {
+			foreach ( array_keys( $pinned ) as $name ) {
+				add_filter( "pre_option_{$name}", $pin, PHP_INT_MAX, 2 );
+			}
+
+			try {
+				$now      = get_post( $post_id );
+				$template = (string) get_page_template_slug( $now );
+
+				return [ $template, '' === $template || isset( wp_get_theme( $stylesheet )->get_page_templates( $now )[ $template ] ) ];
+			} finally {
+				foreach ( array_keys( $pinned ) as $name ) {
+					remove_filter( "pre_option_{$name}", $pin, PHP_INT_MAX );
+				}
+			}
+		};
+
 		if ( ! $stored || 'default' === $stored ) {
-			$result['template'] = (string) get_page_template_slug( $post_id );
-			$valid              = '' === $result['template'] || isset( wp_get_theme( $stylesheet )->get_page_templates( get_post( $post_id ) )[ $result['template'] ] );
+			[ $result['template'], $valid ] = $check();
 
 			return [ 'outcome' => $valid ? 'kept' : 'failed' ] + $result;
 		}
@@ -1395,11 +1435,9 @@ final class Content implements Module {
 			$cached[] = [ $post_id, "{$taxonomy}_relationships", $term_ids ];
 		}
 
-		$now                = get_post( $post_id );
-		$template           = (string) get_page_template_slug( $now );
-		$result['template'] = $template;
-		$retry              = [ 'outcome' => 'retry' ] + $result;
-		$valid              = '' === $template || isset( wp_get_theme( $stylesheet )->get_page_templates( $now )[ $template ] );
+		[ $template, $valid ] = $check();
+		$result['template']   = $template;
+		$retry                = [ 'outcome' => 'retry' ] + $result;
 
 		foreach ( $cached as [ $key, $group, $value ] ) {
 			if ( maybe_serialize( wp_cache_get( $key, $group ) ) !== maybe_serialize( $value ) ) {
@@ -1415,8 +1453,6 @@ final class Content implements Module {
 			return $result;
 		}
 
-		// Another request selected this template after this one read the post, and checked it against options this request may
-		// hold stale, such as a new front page, so it is kept: only the template this request found is reset.
 		if ( $template !== $original ) {
 			return $result;
 		}
@@ -1432,17 +1468,12 @@ final class Content implements Module {
 			return [ 'outcome' => 'vetoed' ] + $result;
 		}
 
-		if ( false === $wpdb->query( 'RELEASE SAVEPOINT bricks_mcp_template_reset' ) || ! $write( $row, (string) maybe_serialize( $default ), $stored ) ) {
+		$write = $wpdb->prepare( "UPDATE {$wpdb->postmeta} AS m INNER JOIN ( SELECT {$fingerprint} AS fingerprint LIMIT 1 ) AS checked ON checked.fingerprint = %s SET m.meta_value = %s WHERE m.meta_id = %d AND CAST( CONVERT( m.meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY ) AND @bricks_mcp_template_reset = %s", $state['fingerprint'], (string) maybe_serialize( $default ), $row->meta_id, $stored, $token );
+
+		if ( $failed() || false === $wpdb->query( 'RELEASE SAVEPOINT bricks_mcp_template_reset' ) || false === $wpdb->query( 'SAVEPOINT bricks_mcp_template_reset' ) || 1 !== $wpdb->query( $write ) ) {
 			return $retry;
 		}
-
-		$row->meta_value = (string) maybe_serialize( $default );
-
-		// What the check read changed after the write, so undo it; when the undo fails too, the caller rolls everything back.
-		if ( maybe_serialize( $read() ) !== maybe_serialize( $state ) || $failed() ) {
-			return $write( $row, $stored, $row->meta_value ) ? $retry : [ 'outcome' => 'undo' ] + $result;
-		}
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 		$result['outcome'] = 'written';
 
@@ -1754,28 +1785,29 @@ final class Content implements Module {
 			);
 		}
 
-		$original = $template;
-		$reset    = false;
-		$template = '';
-		$vetoed   = false;
+		$original  = $template;
+		$reset     = false;
+		$template  = '';
+		$may_write = true;
 
 		for ( $attempt = 1; ! $revision; ++$attempt ) {
-			$check = $this->reset_page_template( $post_id, ! $vetoed, $original );
+			$check = $this->reset_page_template( $post_id, $may_write, $original );
 
 			if ( is_wp_error( $check ) ) {
 				return $check;
 			}
 
-			$stored   = '' === $check['status'] ? $stored : $check['status'];
-			$reset    = 'reset' === $check['outcome'];
-			$template = '' === $check['template'] ? $template : $check['template'];
-			$vetoed   = $vetoed || 'vetoed' === $check['outcome'];
+			$stored    = '' === $check['status'] ? $stored : $check['status'];
+			$reset     = 'reset' === $check['outcome'];
+			$template  = '' === $check['template'] ? $template : $check['template'];
+			$switched  = $may_write && in_array( $check['outcome'], [ 'vetoed', 'unknown' ], true );
+			$may_write = $may_write && ! $switched;
 
 			if ( $reset || 'kept' === $check['outcome'] ) {
 				break;
 			}
 
-			if ( 'failed' === $check['outcome'] || ( self::TEMPLATE_RESET_ATTEMPTS <= $attempt && 'vetoed' !== $check['outcome'] ) ) {
+			if ( 'failed' === $check['outcome'] || ( self::TEMPLATE_RESET_ATTEMPTS <= $attempt && ! $switched ) ) {
 				return new \WP_Error(
 					'bricks_mcp_page_template_reset_failed',
 					/* translators: 1: stored post status, 2: page template file, quoted */
