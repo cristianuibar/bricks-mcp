@@ -1474,6 +1474,34 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * Every Unicode line terminator in a stored template is escaped in the revision refusal; other non-ASCII text stays readable.
+	 *
+	 * @return void
+	 */
+	public function test_revision_refusal_escapes_unicode_line_terminators(): void {
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 33,
+				'post_type'   => 'revision',
+				'post_status' => 'inherit',
+				'post_parent' => self::POST_ID,
+			],
+			[ '_wp_page_template' => "a\vb\fc\u{85}d\u{2028}e\u{2029}f\u{84}g\u{86}h\u{A0}é.php" ]
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => 33,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'bricks_mcp_invalid_page_template', $result->get_error_code() );
+		$this->assertSame( "This revision names page template \"a\\u000bb\\fc\\u0085d\\u2028e\\u2029f\u{84}g\u{86}h\u{A0}é.php\", which the active theme does not provide. Nothing was changed. Change the status of the parent post instead.", $result->get_error_message() );
+	}
+
+	/**
 	 * wp_insert_post() ignores a failed template meta write, so a reset that did not land is reported as an error, not as done.
 	 *
 	 * @return void

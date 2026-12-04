@@ -1610,7 +1610,8 @@ final class Content implements Module {
 			$template = mb_substr( $template, 0, 99 ) . '…';
 		}
 
-		return (string) wp_json_encode( $template, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
+		// JSON escapes every other line terminator, U+2028 and U+2029 included, but leaves Next Line (U+0085) literal.
+		return str_replace( "\u{85}", '\u0085', (string) wp_json_encode( $template, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE ) );
 	}
 
 	/**
