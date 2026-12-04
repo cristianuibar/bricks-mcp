@@ -225,8 +225,9 @@ PHP;
 	/**
 	 * A setup that outlives its request's timeout fails the case, and its folder and owner marker do not stay behind.
 	 *
-	 * The setup stalls between making the folder and writing its marker for longer than TIMEOUT,
-	 * so the cleanup comes while the folder has no marker yet.
+	 * The setup stalls between making the folder and writing its marker for longer than the
+	 * setup's and the cleanup's requests together, so the cleanup comes while the folder has no
+	 * marker yet and its own request gives up while it waits for the setup.
 	 */
 	public function test_setup_that_outlives_its_timeout_leaves_no_private_tmp(): void {
 		$dir      = '/tmp/bricks-mcp-access-test-' . bin2hex( random_bytes( 8 ) );
@@ -234,12 +235,13 @@ PHP;
 
 		try {
 			try {
-				$this->make_private_tmp( $dir, false, self::TIMEOUT + 1 );
+				$this->make_private_tmp( $dir, false, 2 * self::TIMEOUT + 1 );
 			} catch ( AssertionFailedError $failure ) {
 				$reported = $failure->getMessage();
 			}
 			$this->assertStringStartsWith( self::SERVER . ' did not answer.', (string) $reported );
-			$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $dir, true ) . ";\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The setup left its private /tmp folder after the cleanup.' );
+			// The setup is still stalled when both requests have given up: wait for it and the cleanup, within this request's timeout.
+			$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $dir, true ) . ";\nfor ( \$i = 0; \$i < " . ( self::TIMEOUT - 2 ) * 10 . " && file_exists( \$dir ); \$i++ ) {\n\tusleep( 100000 );\n}\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The setup left its private /tmp folder after the cleanup.' );
 		} finally {
 			$this->remove_private_tmp( $dir );
 		}
@@ -733,6 +735,8 @@ PHP;
 	 * The setup and its cleanup hold a lock on /tmp, the setup from before it deletes its page.
 	 * So a cleanup sent after the setup's request gave up waits for a setup that started to
 	 * finish, and finds its marker; a setup whose page the request removed first never runs.
+	 * The cleanup deletes its page before it waits, so its own request giving up while it
+	 * waits cannot stop it.
 	 *
 	 * @param int $stall Seconds the setup waits between making the folder and writing its owner marker.
 	 */
@@ -746,7 +750,7 @@ PHP;
 			$this->assertSame( 'ready', trim( $this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( ! @mkdir( \$dir, 0700 ) ) {\n\texit( 'refused' );\n}\nsleep( {$stall} );\nif ( false === file_put_contents( \$dir . '/owner', {$owner} ) ) {\n\t@unlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n\texit( 'refused' );\n}\nexit( 'ready' );", $lose_response, $lock ) ), "Could not create {$dir} on the tests site." );
 		} catch ( \Throwable $lost ) {
 			try {
-				$this->run_on_server( self::SERVER, "\$dir = {$path};\nif ( {$owner} === @file_get_contents( \$dir . '/owner' ) ) {\n\tunlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n}", false, $lock );
+				$this->run_on_server( self::SERVER, "ignore_user_abort( true );\n{$lock}\$dir = {$path};\nif ( {$owner} === @file_get_contents( \$dir . '/owner' ) ) {\n\tunlink( \$dir . '/owner' );\n\t@rmdir( \$dir );\n}" );
 			} finally {
 				throw $lost;
 			}
