@@ -366,6 +366,9 @@ if ( ! class_exists( 'wpdb' ) ) {
 		/** @var array<int, array<string, mixed>>|null Post meta as stored when the transaction started, restored by ROLLBACK. */
 		protected ?array $before = null;
 
+		/** @var array<int, array<string, mixed>>|null Post meta as stored at the open savepoint, restored by ROLLBACK TO SAVEPOINT. */
+		protected ?array $savepoint = null;
+
 		/** @var string Character set of the meta_value column: utf8mb4 or latin1. */
 		public string $meta_value_charset = 'utf8mb4';
 
@@ -523,8 +526,16 @@ if ( ! class_exists( 'wpdb' ) ) {
 				return 0;
 			}
 			// Like MySQL, a savepoint exists only inside the transaction that set it.
-			if ( preg_match( '/^\s*(SAVEPOINT|RELEASE\s+SAVEPOINT)\s+\w+\s*$/i', $query ) ) {
-				return $this->in_transaction ? 0 : false;
+			if ( preg_match( '/^\s*(SAVEPOINT|RELEASE\s+SAVEPOINT|ROLLBACK\s+TO\s+SAVEPOINT)\s+\w+\s*$/i', $query, $matches ) ) {
+				$command = strtoupper( (string) preg_replace( '/\s+/', ' ', $matches[1] ) );
+				if ( ! $this->in_transaction || ( 'SAVEPOINT' !== $command && null === $this->savepoint ) ) {
+					return false;
+				}
+				if ( 'ROLLBACK TO SAVEPOINT' === $command ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'] = $this->savepoint;
+				}
+				$this->savepoint = 'RELEASE SAVEPOINT' === $command ? null : $GLOBALS['_bricks_mcp_test_post_meta'];
+				return 0;
 			}
 			if ( preg_match( '/^\s*(COMMIT|ROLLBACK)\s*$/i', $query, $matches ) ) {
 				if ( 'ROLLBACK' === strtoupper( $matches[1] ) && null !== $this->before ) {
@@ -533,6 +544,7 @@ if ( ! class_exists( 'wpdb' ) ) {
 				$this->in_transaction = false;
 				$this->locked         = false;
 				$this->before         = null;
+				$this->savepoint      = null;
 				$waiting = $GLOBALS['_bricks_mcp_test_waiting_writes'];
 				$GLOBALS['_bricks_mcp_test_waiting_writes'] = [];
 				foreach ( $waiting as $write ) {

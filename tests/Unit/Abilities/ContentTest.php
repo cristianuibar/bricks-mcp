@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['get_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['pre_wp_load_alloptions'], $GLOBALS['_bricks_mcp_test_hooks']['pre_option_page_on_front'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['get_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['pre_wp_load_alloptions'], $GLOBALS['_bricks_mcp_test_hooks']['pre_option_page_on_front'], $GLOBALS['_bricks_mcp_test_hooks']['alloptions'] );
 	}
 
 	/**
@@ -2444,6 +2444,196 @@ final class ContentTest extends TestCase {
 		$this->assertIsArray( $result );
 		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
 		$this->assertSame( 'front.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * The locked front page passes the alloptions filter, as every load of the options does, so a front page a filter sets for
+	 * every request keeps the template REST accepted for it.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_front_page_template_through_the_alloptions_filter(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( $post && 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $post->ID ) {
+					$templates['front.php'] = 'Front page';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'front.php' );
+		$GLOBALS['_bricks_mcp_test_options']['show_on_front'] = 'page';
+		$GLOBALS['_bricks_mcp_test_options']['page_on_front'] = '99';
+		add_filter( 'alloptions', static fn( array $alloptions ): array => [ 'page_on_front' => (string) self::POST_ID ] + $alloptions );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'front.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A front page option deleted after this request cached it is checked as missing, not as the cached former front page.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_checks_the_page_template_against_a_deleted_front_page(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( $post && ! ( 'page' === get_option( 'show_on_front' ) && (int) get_option( 'page_on_front' ) === $post->ID ) ) {
+					$templates['interior.php'] = 'Interior page';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		update_post_meta( self::POST_ID, '_wp_page_template', 'interior.php' );
+		$GLOBALS['_bricks_mcp_test_options']['show_on_front'] = 'page';
+		unset( $GLOBALS['_bricks_mcp_test_options']['page_on_front'] );
+		wp_cache_set(
+			'alloptions',
+			[
+				'show_on_front' => 'page',
+				'page_on_front' => (string) self::POST_ID,
+			],
+			'options'
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'interior.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * A callback that throws before the reset is written does not undo what an earlier callback saved in the transaction.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_callback_save_when_a_later_callback_throws(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		update_post_meta( self::POST_ID, '_thumbnail_id', '0' );
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) {
+				if ( '_wp_page_template' === $meta_key ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $object_id ]['_thumbnail_id'] = '20';
+				}
+				return $check;
+			},
+			10,
+			3
+		);
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) {
+				if ( '_wp_page_template' === $meta_key ) {
+					throw new \RuntimeException( 'Callback failed.' );
+				}
+				return $check;
+			},
+			20,
+			3
+		);
+
+		try {
+			$this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+			$this->fail( 'The callback error was not passed on.' );
+		} catch ( \RuntimeException $error ) {
+			$this->assertSame( 'Callback failed.', $error->getMessage() );
+		}
+
+		$this->assertSame( '20', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_thumbnail_id'] );
+		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+	}
+
+	/**
+	 * An error while the reset is written undoes only the reset, keeping what a callback saved before it.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_undoes_only_the_reset_when_its_write_throws(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'hero.php' );
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 32,
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			],
+			[ '_thumbnail_id' => '0' ]
+		);
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		add_filter(
+			'update_post_metadata',
+			static function ( $check, $object_id, $meta_key ) {
+				// A callback syncs an image to another post as the reset is about to be written.
+				if ( '_wp_page_template' === $meta_key ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][32]['_thumbnail_id'] = '20';
+				}
+				return $check;
+			},
+			10,
+			3
+		);
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			public function query( string $query ): int|false {
+				$result = parent::query( $query );
+				// A query filter fails after the reset UPDATE ran.
+				if ( preg_match( '/^\\s*UPDATE\\s.+\\sAS\\s+checked\\s/is', $query ) ) {
+					throw new \RuntimeException( 'Query failed.' );
+				}
+				return $result;
+			}
+		};
+
+		try {
+			$this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+			$this->fail( 'The query error was not passed on.' );
+		} catch ( \RuntimeException $error ) {
+			$this->assertSame( 'Query failed.', $error->getMessage() );
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertSame( 'hero.php', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+		$this->assertSame( '20', $GLOBALS['_bricks_mcp_test_post_meta'][32]['_thumbnail_id'] );
 	}
 
 	/**

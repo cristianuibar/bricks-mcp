@@ -1219,7 +1219,7 @@ final class Content implements Module {
 	 * @param bool   $may_write Whether an invalid template may be written; false reports it failed.
 	 * @param string $original  Template this request read before it saved the status, the only one it may reset.
 	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, reset, failed, vetoed, unlocked, retry or unknown.
-	 * @throws \Throwable A template callback's error, after the transaction is rolled back.
+	 * @throws \Throwable A template callback's error, after the transaction commits what callbacks saved, without the reset.
 	 */
 	private function reset_page_template( int $post_id, bool $may_write, string $original ): array|\WP_Error {
 		global $wpdb;
@@ -1257,10 +1257,19 @@ final class Content implements Module {
 		$wpdb->query( 'START TRANSACTION' );
 		$wpdb->query( 'SAVEPOINT bricks_mcp_template_reset' );
 
+		$writing = false;
+
 		try {
-			$result = $this->locked_page_template_reset( $post_id, $token, $may_write, $original, static fn(): bool => count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? [] ) ) !== $errors );
+			$result = $this->locked_page_template_reset( $post_id, $token, $may_write, $original, static fn(): bool => count( (array) ( $GLOBALS['EZSQL_ERROR'] ?? [] ) ) !== $errors, $writing );
 		} catch ( \Throwable $error ) {
-			$wpdb->query( 'ROLLBACK' );
+			// Keep what callbacks saved before the error, as WordPress would without this transaction: undo only a reset that was
+			// being written, and everything when that undo fails.
+			if ( ! $writing || false !== $wpdb->query( 'ROLLBACK TO SAVEPOINT bricks_mcp_template_reset' ) ) {
+				$wpdb->query( 'COMMIT' );
+			} else {
+				$wpdb->query( 'ROLLBACK' );
+			}
+
 			throw $error;
 		}
 
@@ -1295,9 +1304,10 @@ final class Content implements Module {
 	 * @param bool     $may_write Whether an invalid template may be written.
 	 * @param string   $original  Template this request read before it saved the status, the only one it may reset.
 	 * @param callable $failed    Whether a query failed since the transaction began.
+	 * @param bool     $writing   Set once the reset UPDATE is sent, after the savepoint that undoes it.
 	 * @return array{status: string, template: string, outcome: string}|\WP_Error Outcome kept, failed, vetoed, unlocked, retry or written.
 	 */
-	private function locked_page_template_reset( int $post_id, string $token, bool $may_write, string $original, callable $failed ): array|\WP_Error {
+	private function locked_page_template_reset( int $post_id, string $token, bool $may_write, string $original, callable $failed, bool &$writing ): array|\WP_Error {
 		global $wpdb;
 
 		$options     = [ 'stylesheet', 'template', 'show_on_front', 'page_on_front', 'page_for_posts' ];
@@ -1363,13 +1373,27 @@ final class Content implements Module {
 			return $result;
 		}
 
-		$pinned = array_filter( array_diff_key( (array) $state['theme'], array_flip( [ 'stylesheet', 'template' ] ) ), 'is_string' );
+		$names  = array_diff( $options, [ 'stylesheet', 'template' ] );
+		$locked = array_filter( array_intersect_key( (array) $state['theme'], array_flip( $names ) ), 'is_string' );
 		$blog   = get_current_blog_id();
-		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as get_option() does.
-		$pin   = static fn( $pre, string $name ): mixed => false !== $pre || get_current_blog_id() !== $blog ? $pre : apply_filters( "option_{$name}", maybe_unserialize( $pinned[ $name ] ), $name );
-		$check = static function () use ( $post_id, $stylesheet, $pinned, $pin ): array {
-			foreach ( array_keys( $pinned ) as $name ) {
-				add_filter( "pre_option_{$name}", $pin, PHP_INT_MAX, 2 );
+		// The options as get_option() would load them from the locked rows: they pass the alloptions filter, as every load of the
+		// options does, and an option no row or filter provides is missing, never this request's cached value.
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as wp_load_alloptions() does.
+		$all = (array) apply_filters( 'alloptions', $locked + array_diff_key( (array) wp_cache_get( 'alloptions', 'options' ), array_flip( $names ) ) );
+		$pin = static function ( $pre, string $name, $fallback = false ) use ( $all, $blog ): mixed {
+			if ( false !== $pre || get_current_blog_id() !== $blog ) {
+				return $pre;
+			}
+
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filters, run as get_option() does.
+			return isset( $all[ $name ] ) ? apply_filters( "option_{$name}", maybe_unserialize( $all[ $name ] ), $name ) : apply_filters( "default_option_{$name}", $fallback, $name, false );
+		};
+		// A missing option that defaults to false cannot be returned through pre_option, so its cached value is replaced last.
+		$missing = static fn( $value, string $name ): mixed => get_current_blog_id() === $blog && ! isset( $all[ $name ] ) ? false : $value;
+		$check   = static function () use ( $post_id, $stylesheet, $names, $pin, $missing ): array {
+			foreach ( $names as $name ) {
+				add_filter( "pre_option_{$name}", $pin, PHP_INT_MAX, 3 );
+				add_filter( "option_{$name}", $missing, PHP_INT_MAX, 2 );
 			}
 
 			try {
@@ -1378,8 +1402,9 @@ final class Content implements Module {
 
 				return [ $template, '' === $template || isset( wp_get_theme( $stylesheet )->get_page_templates( $now )[ $template ] ) ];
 			} finally {
-				foreach ( array_keys( $pinned ) as $name ) {
+				foreach ( $names as $name ) {
 					remove_filter( "pre_option_{$name}", $pin, PHP_INT_MAX );
+					remove_filter( "option_{$name}", $missing, PHP_INT_MAX );
 				}
 			}
 		};
@@ -1470,7 +1495,13 @@ final class Content implements Module {
 
 		$write = $wpdb->prepare( "UPDATE {$wpdb->postmeta} AS m INNER JOIN ( SELECT {$fingerprint} AS fingerprint LIMIT 1 ) AS checked ON checked.fingerprint = %s SET m.meta_value = %s WHERE m.meta_id = %d AND CAST( CONVERT( m.meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY ) AND @bricks_mcp_template_reset = %s", $state['fingerprint'], (string) maybe_serialize( $default ), $row->meta_id, $stored, $token );
 
-		if ( $failed() || false === $wpdb->query( 'RELEASE SAVEPOINT bricks_mcp_template_reset' ) || false === $wpdb->query( 'SAVEPOINT bricks_mcp_template_reset' ) || 1 !== $wpdb->query( $write ) ) {
+		if ( $failed() || false === $wpdb->query( 'RELEASE SAVEPOINT bricks_mcp_template_reset' ) || false === $wpdb->query( 'SAVEPOINT bricks_mcp_template_reset' ) ) {
+			return $retry;
+		}
+
+		$writing = true;
+
+		if ( 1 !== $wpdb->query( $write ) ) {
 			return $retry;
 		}
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared

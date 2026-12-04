@@ -137,11 +137,15 @@ if ( ! function_exists( 'get_option' ) ) {
 		if ( 1 !== get_current_blog_id() ) {
 			return $GLOBALS['_bricks_mcp_test_blog_options'][ get_current_blog_id() ][ $option ] ?? $default;
 		}
+		// Like WordPress, a stored value passes the option_{$option} filter and a missing one the default_option_{$option} filter.
 		$alloptions = wp_load_alloptions();
 		if ( isset( $alloptions[ $option ] ) ) {
-			return maybe_unserialize( $alloptions[ $option ] );
+			return apply_filters( "option_{$option}", maybe_unserialize( $alloptions[ $option ] ), $option );
 		}
-		return array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ? $GLOBALS['_bricks_mcp_test_options'][ $option ] : $default;
+		if ( array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
+			return apply_filters( "option_{$option}", $GLOBALS['_bricks_mcp_test_options'][ $option ], $option );
+		}
+		return apply_filters( "default_option_{$option}", $default, $option, func_num_args() > 1 );
 	}
 }
 
