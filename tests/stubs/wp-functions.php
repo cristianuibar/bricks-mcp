@@ -130,36 +130,7 @@ if ( ! function_exists( 'get_option' ) ) {
 		if ( 'bricks_mcp_settings' === $option && ! array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
 			return $GLOBALS['_bricks_mcp_test_settings'] ?: $default;
 		}
-		$pre = apply_filters( "pre_option_{$option}", false, $option, $default );
-		if ( false !== $pre ) {
-			return $pre;
-		}
-		if ( 1 !== get_current_blog_id() ) {
-			return $GLOBALS['_bricks_mcp_test_blog_options'][ get_current_blog_id() ][ $option ] ?? $default;
-		}
-		// Like WordPress, a stored value passes the option_{$option} filter and a missing one the default_option_{$option} filter.
-		$alloptions = wp_load_alloptions();
-		if ( isset( $alloptions[ $option ] ) ) {
-			return apply_filters( "option_{$option}", maybe_unserialize( $alloptions[ $option ] ), $option );
-		}
-		if ( array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ) {
-			return apply_filters( "option_{$option}", $GLOBALS['_bricks_mcp_test_options'][ $option ], $option );
-		}
-		return apply_filters( "default_option_{$option}", $default, $option, func_num_args() > 1 );
-	}
-}
-
-if ( ! function_exists( 'wp_load_alloptions' ) ) {
-	/**
-	 * @return array<string, mixed>
-	 */
-	function wp_load_alloptions(): array {
-		$alloptions = apply_filters( 'pre_wp_load_alloptions', null, false );
-		if ( is_array( $alloptions ) ) {
-			return $alloptions;
-		}
-		$alloptions = wp_cache_get( 'alloptions', 'options' );
-		return (array) apply_filters( 'alloptions', is_array( $alloptions ) ? $alloptions : [] );
+		return array_key_exists( $option, $GLOBALS['_bricks_mcp_test_options'] ) ? $GLOBALS['_bricks_mcp_test_options'][ $option ] : $default;
 	}
 }
 
@@ -231,14 +202,6 @@ if ( ! function_exists( 'wp_cache_set' ) ) {
 	function wp_cache_set( int|string $key, mixed $data, string $group = '', int $expire = 0 ): bool {
 		unset( $expire );
 		$GLOBALS['_bricks_mcp_test_cache'][ $group . ':' . $key ] = $data;
-		// WordPress caches a post's meta in the post_meta group as key => stored values; get_post_meta() models it as key => value.
-		if ( 'post_meta' === $group && is_array( $GLOBALS['_bricks_mcp_test_post_meta_cache'] ?? null ) ) {
-			$GLOBALS['_bricks_mcp_test_post_meta_cache'][ (int) $key ] = array_map( static fn( array $values ): mixed => maybe_unserialize( $values[0] ), $data );
-		}
-		// get_post() models the request's post cache on its own.
-		if ( 'posts' === $group && is_array( $GLOBALS['_bricks_mcp_test_post_cache'] ?? null ) && $data instanceof WP_Post ) {
-			$GLOBALS['_bricks_mcp_test_post_cache'][ (int) $key ] = clone $data;
-		}
 		return true;
 	}
 }
@@ -521,7 +484,7 @@ if ( ! function_exists( 'wp_json_encode' ) ) {
 
 if ( ! function_exists( 'did_action' ) ) {
 	function did_action( string $hook_name ): int {
-		return count( array_filter( $GLOBALS['_bricks_mcp_test_actions'] ?? [], static fn( array $action ): bool => $hook_name === $action[0] ) );
+		return 0;
 	}
 }
 
@@ -538,34 +501,6 @@ if ( ! function_exists( 'add_filter' ) ) {
 	function add_filter( string $hook_name, callable $callback, int $priority = 10, int $accepted_args = 1 ): bool {
 		$GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ][] = [ $callback, $accepted_args ];
 		return true;
-	}
-}
-
-if ( ! function_exists( 'remove_filter' ) ) {
-	function remove_filter( string $hook_name, callable|string|array $callback, int $priority = 10 ): bool {
-		foreach ( $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ] ?? [] as $index => $registered ) {
-			if ( $callback === $registered[0] ) {
-				unset( $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ][ $priority ][ $index ] );
-				return true;
-			}
-		}
-		return false;
-	}
-}
-
-if ( ! function_exists( 'has_filter' ) ) {
-	function has_filter( string $hook_name, callable|string|array|false $callback = false, int|false $priority = false ): bool|int {
-		$callbacks = $GLOBALS['_bricks_mcp_test_hooks'][ $hook_name ] ?? [];
-		if ( false === $callback ) {
-			return array() !== array_filter( $callbacks );
-		}
-		// Like WordPress, a callback check returns the priority it is registered at, or false.
-		foreach ( $callbacks as $at => $registered ) {
-			if ( ( false === $priority || $priority === $at ) && in_array( $callback, array_column( $registered, 0 ), true ) ) {
-				return false === $priority ? $at : true;
-			}
-		}
-		return false;
 	}
 }
 
