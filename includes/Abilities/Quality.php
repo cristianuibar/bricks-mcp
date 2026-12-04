@@ -1339,11 +1339,10 @@ final class Quality implements Module {
 
 		$labels = [];
 
-		foreach ( $body->getElementsByTagName( '*' ) as $node ) {
-			if ( $node->hasAttribute( 'id' ) ) {
-				// The browser matches the id with its spaces, so id="faq " is no target for #faq.
-				$labels += [ $node->getAttribute( 'id' ) => $this->node_named( $node ) ];
-			}
+		// Content of a template element is not in the document, so an id inside it is no target.
+		foreach ( ( new \DOMXPath( $body->ownerDocument ) )->query( './/*[@id][not(ancestor::template)]', $body ) as $node ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
+			// The browser matches the id with its spaces, so id="faq " is no target for #faq.
+			$labels += [ $node->getAttribute( 'id' ) => $this->node_named( $node ) ];
 		}
 
 		unset( $labels[''] );
