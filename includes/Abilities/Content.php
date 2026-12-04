@@ -1334,6 +1334,13 @@ final class Content implements Module {
 			return $result;
 		}
 
+		if ( ! $stored || 'default' === $stored ) {
+			$result['template'] = (string) get_page_template_slug( $post_id );
+			$valid              = '' === $result['template'] || isset( wp_get_theme( $stylesheet )->get_page_templates( get_post( $post_id ) )[ $result['template'] ] );
+
+			return [ 'outcome' => $valid ? 'kept' : 'failed' ] + $result;
+		}
+
 		$post   = sanitize_post( clone $state['post'], 'raw' );
 		$cached = [
 			[ $post_id, 'posts', $post ],
@@ -1345,7 +1352,7 @@ final class Content implements Module {
 		}
 
 		foreach ( $state['terms'] as $term ) {
-			$cached[] = [ (int) $term->term_id, 'terms', sanitize_term( clone $term, $term->taxonomy, 'raw' ) ];
+			$cached[ "term {$term->term_id}" ] = [ (int) $term->term_id, 'terms', sanitize_term( clone $term, $term->taxonomy, 'raw' ) ];
 		}
 
 		foreach ( $cached as [ $key, $group, $value ] ) {

@@ -1572,6 +1572,33 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * A valid template is kept on a site where two taxonomies still share a term ID, as sites from before term splitting do.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_valid_template_with_terms_sharing_an_id(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page']        = [ 'landing.php' => 'Landing' ];
+		$GLOBALS['_bricks_mcp_test_object_taxonomies']['page']     = [ 'category', 'post_tag' ];
+		$GLOBALS['_bricks_mcp_test_object_terms'][ self::POST_ID ] = [
+			'category' => [ 7 ],
+			'post_tag' => [ 7 ],
+		];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'landing.php' );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
 	 * A template is kept when the stored theme is not the one whose template callbacks this request loaded, even when this
 	 * request's options already name it.
 	 *
