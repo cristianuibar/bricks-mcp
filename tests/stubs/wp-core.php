@@ -96,10 +96,13 @@ if ( ! function_exists( 'get_post' ) ) {
 	function get_post( mixed $post = null ): ?WP_Post {
 		$id     = $post instanceof WP_Post ? $post->ID : (int) $post;
 		$stored = $GLOBALS['_bricks_mcp_test_posts'][ $id ] ?? null;
-		if ( null === $stored || ! is_array( $GLOBALS['_bricks_mcp_test_post_cache'] ?? null ) ) {
+		if ( ! is_array( $GLOBALS['_bricks_mcp_test_post_cache'] ?? null ) ) {
 			return $stored;
 		}
-		// Like WordPress, a cached post keeps the fields it had when first loaded in this request.
+		// Like WordPress, a cached post keeps the fields it had when first loaded in this request, even once its row is deleted.
+		if ( null === $stored && ! isset( $GLOBALS['_bricks_mcp_test_post_cache'][ $id ] ) ) {
+			return null;
+		}
 		$GLOBALS['_bricks_mcp_test_post_cache'][ $id ] ??= clone $stored;
 		return $GLOBALS['_bricks_mcp_test_post_cache'][ $id ];
 	}
@@ -573,15 +576,19 @@ if ( ! function_exists( 'wp_update_post' ) ) {
 			unset( $GLOBALS['_bricks_mcp_test_posts'][ (int) ( $fields['ID'] ?? 0 ) ] );
 		}
 		$post = get_post( (int) ( $fields['ID'] ?? 0 ) );
-		if ( ! $post ) {
+		$row  = $post ? $GLOBALS['_bricks_mcp_test_posts'][ $post->ID ] ?? null : null;
+		if ( ! $row ) {
 			return $wp_error ? new WP_Error( 'invalid_post', 'Invalid post ID.' ) : 0;
 		}
 		// Like wp_insert_post(), the row is written first; a page template comes from the post when not given.
 		$template = (string) ( $fields['page_template'] ?? get_page_template_slug( $post ) );
 		unset( $fields['page_template'] );
 		foreach ( $fields as $key => $value ) {
-			$post->$key = $value;
+			$row->$key = $value;
 		}
+		// Then it clears the post's cache and loads the saved post for its hooks, which caches it again.
+		clean_post_cache( $row->ID );
+		$post = get_post( $row->ID );
 		// A test sets this to fail the way a hook or late check does after the row is saved.
 		if ( ! empty( $GLOBALS['_bricks_mcp_test_wp_update_post_error_after_save'] ) ) {
 			return $wp_error ? new WP_Error( 'late_error', 'Late failure.' ) : 0;
