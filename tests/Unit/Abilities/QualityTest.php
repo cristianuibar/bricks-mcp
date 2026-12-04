@@ -598,6 +598,55 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * link.ariaLabel cleared the warning of an icon whose aria-labelledby points to an empty caption that an &Tab; before its id,
+	 * an encoded id in HTML that could not be parsed, or a child hidden by a style attribute kept from being seen (#714).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_an_empty_caption_behind_an_entity_or_a_style_attribute_keeps_the_warning(): void {
+		$labelled = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type'      => 'external',
+					'url'       => '/contul-meu/',
+					'ariaLabel' => 'My account',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$styled   = $this->element( 'cap003', 'div', [ '_cssId' => 'style-caption' ] );
+		$shown    = $this->element( 'cap004', 'div', [ '_cssId' => 'shown-caption' ] );
+
+		$styled['children'] = [ 'txt003' ];
+		$shown['children']  = [ 'txt004' ];
+		$this->fake_elements(
+			[
+				$this->element( 'cap001', 'text', [ 'text' => '<p><span data-note=&Tab; id=tab-caption></span><span data-note=&Tab; id=tab-named>Contul meu</span></p>' ] ),
+				$this->element( 'cap002', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span id="entity&#45;caption"></span>' ] ),
+				$styled,
+				$this->element( 'txt003', 'text-basic', [ 'text' => '★', '_attributes' => [ [ 'name' => 'style', 'value' => 'color: red; display:none' ] ] ] ),
+				$shown,
+				$this->element( 'txt004', 'text-basic', [ 'text' => 'Contul meu', '_attributes' => [ [ 'name' => 'style', 'value' => 'display: block' ] ] ] ),
+				$labelled( 'icon01', 'tab-caption' ),
+				$labelled( 'icon02', 'tab-named' ),
+				$labelled( 'icon03', 'entity-caption' ),
+				$labelled( 'icon04', 'style-caption' ),
+				$labelled( 'icon05', 'shown-caption' ),
+			]
+		);
+
+		$report = $this->diagnose();
+		$texts  = array_column( $report['issues'], 'message', 'elementId' );
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon03', 'icon04' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'points only to elements without text', $texts['icon01'] );
+		$this->assertStringContainsString( 'points to an image alt from dynamic data or text HTML that could not be checked', $texts['icon03'] );
+		$this->assertStringContainsString( 'points only to elements without text', $texts['icon04'] );
+	}
+
+	/**
 	 * A caption holding only a dynamic featured image counted its unknown alt as a name and cleared the icon warning (#705).
 	 *
 	 * @return void

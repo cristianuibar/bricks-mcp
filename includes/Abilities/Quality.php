@@ -58,6 +58,9 @@ final class Quality implements Module {
 
 	private const LINK_NAME_ATTRIBUTES = [ 'aria-label', 'title' ];
 
+	// A style attribute that leaves an element out of a name: display: none or visibility: hidden.
+	private const HIDDEN_STYLE_PATTERN = '/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i';
+
 	// Group 1 is the host, so a message prints only domain characters from the stored text.
 	private const DOMAIN_PATTERN = '/^(?:https?:\/\/)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?::\d{1,5})?(?:[\/?#]\S*)?\z/i';
 
@@ -1362,12 +1365,13 @@ final class Quality implements Module {
 		}
 
 		// libxml 2.9 knows only the HTML 4 entities and keeps &NewLine; as text, so named entities become their characters first; markup characters stay encoded.
+		// A tab or line break would end an unquoted attribute value, as in data-note=&Tab; id=caption, so it becomes a numeric reference, which libxml reads.
 		$html = (string) preg_replace_callback(
 			'/&[A-Za-z][A-Za-z0-9]{1,31};/',
 			static function ( array $entity ): string {
 				$decoded = html_entity_decode( $entity[0], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 
-				return false === strpbrk( $decoded, '<>&"\'' ) ? $decoded : $entity[0];
+				return false === strpbrk( $decoded, '<>&"\'' ) ? str_replace( [ "\t", "\n" ], [ '&#9;', '&#10;' ], $decoded ) : $entity[0];
 			},
 			$html
 		);
@@ -1426,7 +1430,7 @@ final class Quality implements Module {
 		return in_array( strtolower( $node->nodeName ), [ 'script', 'style', 'template', 'noscript' ], true ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- DOM property name.
 			|| 'true' === strtolower( trim( $node->getAttribute( 'aria-hidden' ) ) )
 			|| $node->hasAttribute( 'hidden' )
-			|| 1 === preg_match( '/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i', $node->getAttribute( 'style' ) );
+			|| 1 === preg_match( self::HIDDEN_STYLE_PATTERN, $node->getAttribute( 'style' ) );
 	}
 
 	/**
@@ -1446,7 +1450,7 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether an element is left out of a name it is part of: _display none, _visibility hidden, or aria-hidden="true" or hidden in _attributes.
+	 * Whether an element is left out of a name it is part of: _display none, _visibility hidden, or aria-hidden="true", hidden or a hiding style in _attributes.
 	 *
 	 * @param array<string, mixed> $settings Element settings.
 	 * @return bool
@@ -1459,7 +1463,9 @@ final class Quality implements Module {
 		foreach ( (array) ( $settings['_attributes'] ?? [] ) as $attribute ) {
 			$name = is_array( $attribute ) ? strtolower( trim( (string) ( $attribute['name'] ?? '' ) ) ) : '';
 
-			if ( 'hidden' === $name || ( 'aria-hidden' === $name && 'true' === strtolower( trim( (string) ( $attribute['value'] ?? '' ) ) ) ) ) {
+			$value = is_array( $attribute ) && is_scalar( $attribute['value'] ?? null ) ? (string) $attribute['value'] : '';
+
+			if ( 'hidden' === $name || ( 'aria-hidden' === $name && 'true' === strtolower( trim( $value ) ) ) || ( 'style' === $name && 1 === preg_match( self::HIDDEN_STYLE_PATTERN, $value ) ) ) {
 				return true;
 			}
 		}
@@ -1484,7 +1490,7 @@ final class Quality implements Module {
 		foreach ( $this->labelledby_refs( $settings ) as $ref ) {
 			if ( array_key_exists( $ref, $known ) ) {
 				$targets += [ $ref => $known[ $ref ] ];
-			} elseif ( [] !== array_filter( $unchecked, static fn( string $html ): bool => str_contains( $html, $ref ) ) ) {
+			} elseif ( [] !== array_filter( $unchecked, static fn( string $html ): bool => str_contains( html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), $ref ) ) ) {
 				$targets += [ $ref => null ];
 			}
 		}
