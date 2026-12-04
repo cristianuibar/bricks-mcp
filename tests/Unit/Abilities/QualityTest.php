@@ -417,30 +417,35 @@ final class QualityTest extends TestCase {
 	/**
 	 * Every image loaded its attachment's alt text to see whether it names an aria-labelledby, even when nothing points to it (#687).
 	 *
+	 * A page no aria-labelledby points into reads no attachment meta at all, so loading every image's attachment in one bulk query fails too (#746).
+	 *
 	 * @return void
 	 */
 	public function test_unreferenced_images_read_no_attachment_meta(): void {
-		$elements = [];
+		$images = [];
 
 		for ( $attachment = 100; $attachment < 200; $attachment++ ) {
 			bricks_mcp_test_add_post( [ 'ID' => $attachment, 'post_type' => 'attachment' ], [ '_wp_attachment_image_alt' => 'Partner logo' ] );
-			$elements[] = $this->element( 'img' . $attachment, 'image', [ 'image' => [ 'id' => $attachment ] ] );
+			$images[] = $this->element( 'img' . $attachment, 'image', [ 'image' => [ 'id' => $attachment ] ] );
 		}
 
-		$elements[] = $this->element( 'icon01', 'icon', [ 'link' => [ 'type' => 'external', 'url' => '/contul-meu/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img100' ] ] ] );
+		$icon    = $this->element( 'icon01', 'icon', [ 'link' => [ 'type' => 'external', 'url' => '/contul-meu/' ], '_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img100' ] ] ] );
+		$queries = function ( array $elements ): array {
+			$this->fake_elements( $elements );
+			$GLOBALS['_bricks_mcp_test_post_meta_cache']   = [];
+			$GLOBALS['_bricks_mcp_test_post_meta_queries'] = 0;
 
-		$this->fake_elements( $elements );
-		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
-		$report                                      = $this->diagnose();
-		$queries                                     = $GLOBALS['_bricks_mcp_test_post_meta_queries'];
+			return [ $this->diagnose(), $GLOBALS['_bricks_mcp_test_post_meta_queries'] ];
+		};
 
-		$GLOBALS['_bricks_mcp_test_post_meta_cache']   = [];
-		$GLOBALS['_bricks_mcp_test_post_meta_queries'] = 0;
-		$this->fake_elements( [] );
-		$this->diagnose();
+		[ , $baseline ]             = $queries( [] );
+		[ $unreferenced, $no_refs ] = $queries( $images );
+		[ $referenced, $one_ref ]   = $queries( array_merge( $images, [ $icon ] ) );
 
-		$this->assertSame( [], $this->ids_by_type( $report ) );
-		$this->assertSame( 1, $queries - $GLOBALS['_bricks_mcp_test_post_meta_queries'] );
+		$this->assertSame( [], $this->ids_by_type( $unreferenced ) );
+		$this->assertSame( 0, $no_refs - $baseline );
+		$this->assertSame( [], $this->ids_by_type( $referenced ) );
+		$this->assertSame( 1, $one_ref - $baseline );
 	}
 
 	/**
