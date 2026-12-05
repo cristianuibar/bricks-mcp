@@ -44,6 +44,13 @@ final class DebugLogAccessTest extends TestCase {
 	private array $requests = [];
 
 	/**
+	 * What each page whose response a case lost printed, in order, so the case can tell what the server did.
+	 *
+	 * @var list<string>
+	 */
+	private array $lost_replies = [];
+
+	/**
 	 * Logs a canary through the requesting site's WordPress and reports where it went.
 	 *
 	 * Both sites serve the plugin checkout, so each one runs it with its own wp-config.php.
@@ -213,6 +220,8 @@ PHP;
 					$reported = $failure->getMessage();
 				}
 				$this->assertSame( 'The response was lost.', $reported );
+				// A setup refused for its own folder, as by a /tmp out of inodes, would leave nothing for the cleanup to remove.
+				$this->assertSame( $mine === $dir ? 'ready' : 'refused', end( $this->lost_replies ), "The setup's lost reply for {$dir}." );
 			}
 			$this->assertSame( 'gone', $this->run_on_server( self::SERVER, '$dir = ' . var_export( $mine, true ) . ";\necho file_exists( \$dir ) ? 'left' : 'gone';" ), 'The lost reply left the folder this case made.' );
 			$this->assertSame( $bytes, $this->read_earlier_target( $other ), 'The lost reply removed a folder another run made.' );
@@ -732,6 +741,7 @@ PHP;
 			[ $status, $body ] = $this->get( $server, '/wp-content/plugins/bricks-mcp/' . $page );
 			$this->assertSame( 200, $status, "The page failed on {$server}:\n{$body}" );
 			if ( $lose_response ) {
+				$this->lost_replies[] = trim( $body );
 				$this->fail( 'The response was lost.' );
 			}
 
