@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['wp_check_post_lock_window'], $GLOBALS['_bricks_mcp_test_hooks']['save_post'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['wp_check_post_lock_window'], $GLOBALS['_bricks_mcp_test_hooks']['save_post'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['default_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['add_post_metadata'] );
 	}
 
 	/**
@@ -1739,6 +1739,119 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'page-default.php', $result['pageTemplateReset'] );
 		$this->assertSame( [ 'landing.php' ], $seen );
 		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * A stale template the post inherits from a registered meta default has no row to update, so the reset adds one set to default:
+	 * the first status change resets it and the next one saves without a reset.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_resets_a_stale_page_template_inherited_from_a_meta_default(): void {
+		$this->register_retired_page_template_default();
+
+		$first  = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+		$second = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'draft',
+			]
+		);
+
+		$this->assertIsArray( $first );
+		$this->assertSame( 'publish', $first['status'] );
+		$this->assertSame( 'retired.php', $first['pageTemplateReset'] );
+		$this->assertSame( 'default', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] );
+		$this->assertIsArray( $second );
+		$this->assertSame( 'draft', $second['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $second );
+		$this->assertSame( '', get_page_template_slug( self::POST_ID ) );
+	}
+
+	/**
+	 * A template row another request saves before the reset adds one is kept, and no second row is added beside it.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_row_saved_before_the_inherited_reset(): void {
+		$this->register_retired_page_template_default();
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			public function query( string $query ): int|false {
+				if ( str_contains( $query, "'_wp_page_template'" ) ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][10]['_wp_page_template'] = 'landing.php';
+				}
+				return parent::query( $query );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
+	 * Like add_metadata(), an add_post_metadata filter that returns a value stops the added row, which is reported as not saved.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_an_inherited_page_template_an_add_filter_protects(): void {
+		$this->register_retired_page_template_default();
+		add_filter(
+			'add_post_metadata',
+			static fn( $check, $object_id, $meta_key ) => '_wp_page_template' === $meta_key ? false : $check,
+			10,
+			3
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'retired.php', $result->get_error_data()['pageTemplate'] );
+		$this->assertArrayNotHasKey( '_wp_page_template', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ] );
+	}
+
+	/**
+	 * Give pages a registered _wp_page_template default, retired.php, that the theme does not provide; the test post has no row.
+	 *
+	 * @return void
+	 */
+	private function register_retired_page_template_default(): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		$GLOBALS['_bricks_mcp_test_run_filters']            = true;
+		add_filter(
+			'default_post_metadata',
+			static fn( $value, $object_id, $meta_key, $single ) => '_wp_page_template' === $meta_key && $single ? 'retired.php' : $value,
+			10,
+			4
+		);
 	}
 
 	/**

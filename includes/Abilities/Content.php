@@ -1575,6 +1575,25 @@ final class Content implements Module {
 					)
 				);
 				$reset = $written > 0;
+
+				// A template inherited from a registered meta default has no row to update, so add one set to default, as update_metadata() does through add_metadata().
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as add_metadata() does.
+				if ( 0 === $written && null === apply_filters( 'add_post_metadata', null, $post_id, '_wp_page_template', $default, false ) ) {
+					// Add it only while the post has no template row and keeps the status the template was checked for.
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- add_post_meta() cannot check the post status or a concurrent row in its INSERT; the meta cache is cleared below.
+					$added = $wpdb->query(
+						$wpdb->prepare(
+							"INSERT INTO {$wpdb->postmeta} ( post_id, meta_key, meta_value ) SELECT p.ID, %s, %s FROM {$wpdb->posts} p WHERE p.ID = %d AND p.post_status = %s AND NOT EXISTS ( SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = %d AND pm.meta_key = %s )",
+							'_wp_page_template',
+							maybe_serialize( $default ),
+							$post_id,
+							$stored,
+							$post_id,
+							'_wp_page_template'
+						)
+					);
+					$reset = $added > 0;
+				}
 			}
 
 			wp_cache_delete( $post_id, 'post_meta' );

@@ -393,6 +393,10 @@ if ( ! class_exists( 'wpdb' ) ) {
 			if ( null !== $updated ) {
 				return $updated;
 			}
+			$added = $this->add_post_meta_if_absent( $query );
+			if ( null !== $added ) {
+				return $added;
+			}
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$table  = preg_quote( $this->postmeta, '/' );
 			$prefix = "\\s*DELETE\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+";
@@ -529,6 +533,35 @@ if ( ! class_exists( 'wpdb' ) ) {
 				return 0;
 			}
 			$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[1] ) );
+			return 1;
+		}
+
+		/**
+		 * Conditional INSERT ... SELECT of a post meta row, added only while the post has the given status and no row for the key.
+		 *
+		 * Like MySQL's default collation, the status comparison ignores letter case and trailing spaces.
+		 *
+		 * @param string $query Prepared INSERT.
+		 * @return int|null Rows added, 0 when the post status differs or a row exists, null for a different statement.
+		 */
+		protected function add_post_meta_if_absent( string $query ): ?int {
+			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
+			$table  = preg_quote( $this->postmeta, '/' );
+			$posts  = preg_quote( $this->posts, '/' );
+			if ( ! preg_match( "/^\\s*INSERT\\s+INTO\\s+(?-i:{$table})\\s*\\(\\s*post_id\\s*,\\s*meta_key\\s*,\\s*meta_value\\s*\\)\\s*SELECT\\s+p\\.ID\\s*,\\s*{$quoted}\\s*,\\s*{$quoted}\\s+FROM\\s+(?-i:{$posts})\\s+p\\s+WHERE\\s+p\\.ID\\s*=\\s*(\\d+)\\s+AND\\s+p\\.post_status\\s*=\\s*{$quoted}\\s+AND\\s+NOT\\s+EXISTS\\s*\\(\\s*SELECT\\s+1\\s+FROM\\s+(?-i:{$table})\\s+pm\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s*\\)\\s*$/i", $query, $matches ) ) {
+				return null;
+			}
+			$post_id  = (int) $matches[3];
+			$meta_key = stripslashes( $matches[1] );
+			$post     = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
+			if ( ! $post || 0 !== strcasecmp( rtrim( $post->post_status, ' ' ), rtrim( stripslashes( $matches[4] ), ' ' ) ) ) {
+				return 0;
+			}
+			if ( array_key_exists( stripslashes( $matches[6] ), $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[5] ] ?? [] ) ) {
+				return 0;
+			}
+			$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[2] ) );
+			++$this->insert_id;
 			return 1;
 		}
 
