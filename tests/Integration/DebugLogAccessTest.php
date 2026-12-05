@@ -823,6 +823,12 @@ PHP;
 		return $this->run_on_server( self::SERVER, "\$entries = glob( '/tmp/bricks-mcp-access-test-*' ) ?: [];\nsort( \$entries );\necho implode( \"\\n\", \$entries );" );
 	}
 
+	/**
+	 * Runs the symlink check in a private /tmp folder and confirms its log was created there, beside the earlier target.
+	 *
+	 * A check that logged anywhere else, such as the shared /tmp path the earlier target once was,
+	 * would also get its 403 and leave the earlier target untouched without ever meeting it.
+	 */
 	private function run_symlink_check( string $dir ): void {
 		try {
 			$log = $this->assert_symlinked_outside_log_denied( $dir );
@@ -830,6 +836,8 @@ PHP;
 			$this->fail( "The check skipped beside {$dir}/" . self::EARLIER_TARGET . ' instead of running: ' . $skipped->getMessage() );
 		}
 		$this->assertContains( [ self::SERVER, $log, 403 ], $this->requests, "The check never requested {$log}." );
+		$path = var_export( $dir, true );
+		$this->assertSame( "{$dir}/" . basename( $log ), $this->run_on_server( self::SERVER, "\$logs = glob( {$path} . '/bricks-mcp-access-test-*.log' ) ?: [];\necho implode( \"\\n\", array_filter( \$logs, 'is_file' ) );" ), "The check did not log beside {$dir}/" . self::EARLIER_TARGET . '.' );
 	}
 
 	/**
