@@ -114,7 +114,7 @@ No. Uninstalling removes only this plugin's options and transients. It does not 
 = Unreleased =
 
 Fixes:
-* set-post-status: resetting a page template the theme lacks no longer overwrites a template another request saves meanwhile.
+* set-post-status: resetting a page template the theme lacks no longer overwrites a template another request saves meanwhile, nor one that becomes valid again because another request restores the post's earlier status meanwhile.
 * set-post-status: a post another request permanently deletes just after its status is saved is reported as `bricks_mcp_post_not_found` instead of as changed.
 * update-seo: when the post is open in an editor (an active edit lock, including your own), the result adds a `post_open_in_editor` warning. The values are still written, but saving that editor tab without reloading it can overwrite them; Yoast SEO, for one, then deletes the Open Graph title and description. Reload the editor before saving.
 

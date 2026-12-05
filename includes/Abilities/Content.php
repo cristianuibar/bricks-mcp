@@ -1562,14 +1562,16 @@ final class Content implements Module {
 
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
 			if ( null === apply_filters( 'update_post_metadata', null, $post_id, '_wp_page_template', $default, $template ) ) {
+				// The template was checked for the saved status, so write only while the post still has it: a status saved meanwhile may make the template valid.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_post_meta() cannot match the old value in its UPDATE; the meta cache is cleared below.
 				$written = $wpdb->query(
 					$wpdb->prepare(
-						"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE post_id = %d AND meta_key = %s AND CAST( CONVERT( meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY )",
+						"UPDATE {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id SET pm.meta_value = %s WHERE pm.post_id = %d AND pm.meta_key = %s AND CAST( CONVERT( pm.meta_value USING utf8mb4 ) AS BINARY ) = CAST( CONVERT( %s USING utf8mb4 ) AS BINARY ) AND p.post_status = %s",
 						maybe_serialize( $default ),
 						$post_id,
 						'_wp_page_template',
-						maybe_serialize( $template )
+						maybe_serialize( $template ),
+						$stored
 					)
 				);
 				$reset = $written > 0;
@@ -1582,8 +1584,15 @@ final class Content implements Module {
 			}
 		}
 
-		// The meta write can fail, so confirm the reset landed before reporting it.
-		if ( $invalid && ! $reset && get_page_template_slug( $post_id ) === $template ) {
+		// The meta write can fail, or miss a status saved meanwhile, so check the post as now stored before reporting a failed reset.
+		if ( $invalid && ! $reset ) {
+			clean_post_cache( $post_id );
+			$current = get_post( $post_id );
+			$stored  = $current ? $current->post_status : $stored;
+			$invalid = $current && get_page_template_slug( $current ) === $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
+		}
+
+		if ( $invalid && ! $reset ) {
 			return new \WP_Error(
 				'bricks_mcp_page_template_reset_failed',
 				/* translators: 1: stored post status, 2: page template file, quoted */

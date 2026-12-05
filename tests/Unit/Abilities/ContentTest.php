@@ -1586,6 +1586,64 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * The reset writes only while the post keeps the status its template was checked for: a REST request that restores draft,
+	 * where draft-only.php is valid, and saves that template before the reset writes keeps it, and the restored status is reported,
+	 * also when this request still caches the published post.
+	 *
+	 * @return void
+	 */
+	public function test_status_change_keeps_a_page_template_valid_for_a_status_restored_meanwhile(): void {
+		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
+		$GLOBALS['_bricks_mcp_test_post_cache']  = [];
+		add_filter(
+			'theme_page_templates',
+			static function ( array $templates, $theme, $post ): array {
+				if ( $post && 'draft' === get_post( $post->ID )->post_status ) {
+					$templates['draft-only.php'] = 'Draft-only';
+				}
+				return $templates;
+			},
+			10,
+			3
+		);
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 32,
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			],
+			[ '_wp_page_template' => 'draft-only.php' ]
+		);
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class() extends \wpdb {
+			public function query( string $query ): int|false {
+				if ( str_contains( $query, "'_wp_page_template'" ) ) {
+					$GLOBALS['_bricks_mcp_test_posts'][32]->post_status            = 'draft';
+					$GLOBALS['_bricks_mcp_test_post_meta'][32]['_wp_page_template'] = 'draft-only.php';
+				}
+				return parent::query( $query );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => 32,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'draft-only.php', get_post_meta( 32, '_wp_page_template', true ) );
+		$this->assertSame( 'draft', $result['status'] );
+	}
+
+	/**
 	 * Only the template read before the status was saved is reset: one another request saves while the status is saved, such as
 	 * a template the theme offers administrators only, was checked by that request and is kept.
 	 *
