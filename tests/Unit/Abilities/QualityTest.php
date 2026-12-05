@@ -1769,6 +1769,15 @@ final class QualityTest extends TestCase {
 		$this->assertStringContainsString( '([vc_row])', $report['issues'][0]['message'] );
 	}
 
+	public function test_shortcode_with_an_opening_bracket_in_a_quoted_attribute_is_warned(): void {
+		$this->add_legacy_page( [ 'post_content' => '<p>[vc_btn title="Press the [ key"] [vc_icon label=\'[ menu\']</p>' ] );
+
+		$report = $this->diagnose();
+
+		$this->assertSame( [ 'legacy_fallback_shortcodes' => [ null ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( '([vc_btn], [vc_icon])', $report['issues'][0]['message'] );
+	}
+
 	/**
 	 * Legacy pages whose fallback content cannot leak.
 	 *
