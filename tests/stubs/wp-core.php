@@ -503,19 +503,28 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
+		 * Conditional UPDATE of a post meta value joined to its post, matching the stored bytes and the post's status.
+		 *
+		 * Like MySQL's default collation, the status comparison ignores letter case and trailing spaces.
+		 *
 		 * @param string $query Prepared UPDATE.
-		 * @return int|null Rows changed, 0 when the stored bytes differ, null for a different statement.
+		 * @return int|null Rows changed, 0 when the stored bytes or the post status differ, null for a different statement.
 		 */
 		protected function replace_post_meta_if_unchanged( string $query ): ?int {
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
 			$table  = preg_quote( $this->postmeta, '/' );
-			if ( ! preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+SET\\s+meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+post_id\\s*=\\s*(\\d+)\\s+AND\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s*$/i", $query, $matches ) ) {
+			$posts  = preg_quote( $this->posts, '/' );
+			if ( ! preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s+AND\\s+p\\.post_status\\s*=\\s*{$quoted}\\s*$/i", $query, $matches ) ) {
 				return null;
 			}
 			$post_id  = (int) $matches[2];
 			$meta_key = stripslashes( $matches[3] );
 			$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
+			$post     = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
+			if ( ! $post || 0 !== strcasecmp( rtrim( $post->post_status, ' ' ), rtrim( stripslashes( $matches[5] ), ' ' ) ) ) {
+				return 0;
+			}
 			if ( ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) ) {
 				return 0;
 			}
