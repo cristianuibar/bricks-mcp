@@ -816,13 +816,18 @@ final class QualityTest extends TestCase {
 				$this->element( 'txt001', 'text', [ 'text' => '<p><img alt="My account" src="account.svg"></p>' ] ),
 				$this->element( 'txt002', 'text', [ 'text' => '<p><input type="image" alt="My account" src="account.svg"></p>' ] ),
 				$this->element( 'txt003', 'text', [ 'text' => '<p><input type="text" alt="My account"></p>' ] ),
+				// The browser does not trim the type keyword, so type=" image " is a text input whose alt names nothing (#821).
+				$this->element( 'txt004', 'text', [ 'text' => '<p><input type=" image " alt="My account"></p>' ] ),
+				$this->element( 'txt005', 'text', [ 'text' => '<p><input type="IMAGE" alt="My account" src="account.svg"></p>' ] ),
 				$icon( 'icon01', 'brxe-txt001' ),
 				$icon( 'icon02', 'brxe-txt002' ),
 				$icon( 'icon03', 'brxe-txt003' ),
+				$icon( 'icon04', 'brxe-txt004' ),
+				$icon( 'icon05', 'brxe-txt005' ),
 			]
 		);
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03' ] ], $this->ids_by_type( $this->diagnose() ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03', 'icon04' ] ], $this->ids_by_type( $this->diagnose() ) );
 	}
 
 	/**
