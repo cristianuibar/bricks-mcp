@@ -1626,8 +1626,8 @@ final class Quality implements Module {
 		$settings = $this->settings_of( $element );
 		$type     = is_string( $element['name'] ?? null ) ? $element['name'] : '';
 		$alt      = 'image' === $type ? $this->image_alt( $settings ) : '';
-		// A logo prints logoText as its image alt, or as its text without an image.
-		$own_name = ( null !== $alt && '' !== $alt ) || ( 'logo' === $type && is_string( $settings['logoText'] ?? null ) && '' !== $this->trim_space( $settings['logoText'] ) );
+		// A logo prints logoText as its image alt, or as its text without an image; the browser decodes entities, so &#32; shows no name.
+		$own_name = ( null !== $alt && '' !== $alt ) || ( 'logo' === $type && is_string( $settings['logoText'] ?? null ) && '' !== $this->trim_space( html_entity_decode( $settings['logoText'], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
 		$result   = $own_name || $this->has_link_name( $settings, $this->link_of( $type, $settings ) ?? [], [] ) ? true : $this->text_named( $settings['text'] ?? null );
 		// An image alt from dynamic data is known only when the page renders, so it leaves the name unknown.
 		$result = false === $result && null === $alt ? null : $result;
