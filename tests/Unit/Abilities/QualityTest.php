@@ -832,6 +832,7 @@ final class QualityTest extends TestCase {
 
 	/**
 	 * An icon whose aria-labelledby points to a button named by link.ariaLabel, or to a logo named by logoText, was reported without a name (#693).
+	 * A logoText of encoded whitespace such as &#32; shows no name, yet counted as one (#818).
 	 *
 	 * @return void
 	 */
@@ -862,13 +863,19 @@ final class QualityTest extends TestCase {
 				),
 				$this->element( 'logo01', 'logo', [ 'logoText' => 'Shop Example' ] ),
 				$this->element( 'logo02', 'logo', [ 'logoText' => ' ' ] ),
+				$this->element( 'logo03', 'logo', [ 'logoText' => '&#32;' ] ),
+				$this->element( 'logo04', 'logo', [ 'logoText' => '&nbsp;&#x9;' ] ),
+				$this->element( 'logo05', 'logo', [ 'logoText' => '&amp;' ] ),
 				$icon( 'icon01', 'brxe-btn001' ),
 				$icon( 'icon02', 'brxe-logo01' ),
 				$icon( 'icon03', 'brxe-logo02' ),
+				$icon( 'icon04', 'brxe-logo03' ),
+				$icon( 'icon05', 'brxe-logo04' ),
+				$icon( 'icon06', 'brxe-logo05' ),
 			]
 		);
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03' ] ], $this->ids_by_type( $this->diagnose() ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon03', 'icon04', 'icon05' ] ], $this->ids_by_type( $this->diagnose() ) );
 	}
 
 	/**
