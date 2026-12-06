@@ -1086,7 +1086,7 @@ final class Quality implements Module {
 
 		if ( [] !== $targets ) {
 			$message = in_array( null, $targets, true )
-				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
+				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), or to an element Bricks renders only when its conditions match, so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
 				: 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.';
 
 			// An image keeps its link settings in url, see link_of().
@@ -1316,7 +1316,7 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked or an image alt comes from dynamic data.
+	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked, an image alt comes from dynamic data or the name shows only when element conditions match.
 	 *
 	 * Only ids an aria-labelledby on the page references are checked, so an image no label points to reads no attachment meta; other ids hold null.
 	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
@@ -1355,13 +1355,16 @@ final class Quality implements Module {
 				$text    = $this->settings_of( $element )['text'] ?? null;
 				$anchors = array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), null );
 				$checked = [] !== array_intersect_key( $anchors, $referenced );
-				$labels += $checked ? array_fill_keys( array_keys( $anchors ), $this->renders_name( $element, $by_id, $named ) ) : $anchors;
+				$name    = $checked ? $this->renders_name( $element, $by_id, $named ) : null;
 				$inline  = $this->inline_label_ids( $text );
+				// An element shown only when its conditions match is missing for other visitors, so its name is not confirmed.
+				$limited = $this->conditional( $element, $by_id );
+				$labels += array_fill_keys( array_keys( $anchors ), $limited && true === $name ? null : $name );
 
 				if ( null === $inline ) {
 					$unchecked[] = $text;
 				} else {
-					$labels += $inline;
+					$labels += $limited ? array_map( static fn( bool $inline_name ): ?bool => $inline_name ? null : false, $inline ) : $inline;
 				}
 
 				$anchors = $this->inline_anchor_names( $text );
@@ -1605,7 +1608,7 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether an element or one of its descendants that is not hidden renders text an aria-labelledby can use; null when text HTML could not be checked or an image alt comes from dynamic data.
+	 * Whether an element or one of its descendants that is not hidden renders text an aria-labelledby can use; null when text HTML could not be checked, an image alt comes from dynamic data or only a descendant shown under element conditions names it.
 	 *
 	 * @param array<string, mixed>                $element Element row.
 	 * @param array<string, array<string, mixed>> $by_id   Elements by ID.
@@ -1641,8 +1644,9 @@ final class Quality implements Module {
 				continue;
 			}
 
-			// A named child names the element; otherwise one unchecked child leaves it unknown.
+			// A named child names the element, unless it shows only when its conditions match; otherwise one unchecked child leaves it unknown.
 			$child_named = $this->renders_name( $by_id[ (string) $child ], $by_id, $named );
+			$child_named = true === $child_named && $this->conditional( $by_id[ (string) $child ], [] ) ? null : $child_named;
 			$result      = true === $child_named ? true : ( null === $child_named ? null : $result );
 		}
 
@@ -1651,6 +1655,30 @@ final class Quality implements Module {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Whether Bricks renders an element only when its element conditions match: _conditions on the element or on an ancestor in by_id.
+	 *
+	 * @param array<string, mixed>                $element Element row.
+	 * @param array<string, array<string, mixed>> $by_id   Elements by ID; empty to check the element alone.
+	 * @return bool
+	 */
+	private function conditional( array $element, array $by_id ): bool {
+		$seen = [];
+
+		while ( empty( $this->settings_of( $element )['_conditions'] ) ) {
+			$parent = is_scalar( $element['parent'] ?? null ) ? (string) $element['parent'] : '';
+
+			if ( isset( $seen[ $parent ] ) || ! isset( $by_id[ $parent ] ) ) {
+				return false;
+			}
+
+			$seen[ $parent ] = true;
+			$element         = $by_id[ $parent ];
+		}
+
+		return true;
 	}
 
 	/**

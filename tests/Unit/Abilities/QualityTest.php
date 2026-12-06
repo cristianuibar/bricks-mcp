@@ -967,6 +967,75 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A public icon whose aria-labelledby points to a header heading Bricks renders only for logged-in visitors was reported
+	 * named, although logged-out visitors hear the link without one (#823).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_an_element_shown_only_under_conditions_is_not_a_confirmed_name(): void {
+		$icon       = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [
+					'type' => 'external',
+					'url'  => '/contul-meu/',
+				],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$logged_in  = [ [ [ 'key' => 'user_logged_in', 'compare' => '==', 'value' => '1' ] ] ];
+		$wrapper    = $this->element( 'hdr002', 'div', [ '_conditions' => $logged_in ] );
+		$caption    = $this->element( 'hdr004', 'div', [ '_cssId' => 'child-caption' ] );
+		$nested     = $this->element( 'hdr003', 'heading', [ '_cssId' => 'nested-title', 'text' => 'Acme' ] );
+		$account    = $this->element( 'hdr005', 'text-basic', [ 'text' => 'My account', '_conditions' => $logged_in ] );
+		$plain      = $this->element( 'hdr007', 'heading', [ '_cssId' => 'public-title', 'text' => 'Acme' ] );
+		$conditions = static fn( array $element, string $parent ): array => [ 'parent' => $parent ] + $element;
+
+		$wrapper['children'] = [ 'hdr003' ];
+		$caption['children'] = [ 'hdr005' ];
+		$elements            = [
+			51 => [
+				$this->element( 'hdr001', 'heading', [ '_cssId' => 'member-title', 'text' => 'Acme', '_conditions' => $logged_in ] ),
+				$wrapper,
+				$conditions( $nested, 'hdr002' ),
+				$caption,
+				$conditions( $account, 'hdr004' ),
+				$this->element( 'hdr006', 'text', [ 'text' => '<p id="inline-title">Acme</p>', '_conditions' => $logged_in ] ),
+				$plain,
+			],
+			7  => [
+				$icon( 'icon01', 'member-title' ),
+				$icon( 'icon02', 'nested-title' ),
+				$icon( 'icon03', 'child-caption' ),
+				$icon( 'icon04', 'inline-title' ),
+				$icon( 'icon05', 'public-title' ),
+			],
+		];
+		wp_register_ability( 'bricks/get-page-elements', [ 'execute_callback' => static fn( array $input ): array => [ 'elements' => $elements[ $input['postId'] ] ] ] );
+
+		foreach ( ( new Builder( BuilderDatabase::class ) )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+
+		$saved                         = [ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ];
+		BuilderDatabase::$resolved     = [ 'header' => 51 ];
+		BuilderDatabase::$template_ids = [];
+		BuilderDatabase::$matches      = [];
+
+		try {
+			$report = $this->diagnose();
+		} finally {
+			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ] = $saved;
+		}
+
+		$texts = array_column( $report['issues'], 'message', 'elementId' );
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon03', 'icon04' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'or to an element Bricks renders only when its conditions match, so diagnose-page cannot confirm the link has a name', $texts['icon01'] );
+	}
+
+	/**
 	 * Buttons whose link.url is "#" were reported clean (#656).
 	 *
 	 * @return void
