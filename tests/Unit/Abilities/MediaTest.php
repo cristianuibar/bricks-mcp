@@ -2749,8 +2749,6 @@ final class MediaTest extends TestCase {
 			delete_post_meta( 15, '_thumbnail_id' );
 		}
 
-		// A retry that runs while the failed import deletes its upload cannot find that upload, so it uploads its own,
-		// which stays: the cleanup never deletes an attachment that a retry has returned.
 		$clear_attachments();
 		$concurrent = null;
 		$GLOBALS['_bricks_mcp_test_media_update_post_meta_fail']    = [ '_unsplash_photo_id' ];
@@ -2761,10 +2759,15 @@ final class MediaTest extends TestCase {
 		$cleaned = $import();
 		$this->assertInstanceOf( \WP_Error::class, $cleaned );
 		$this->assertSame( [ 'status' => 500 ], $cleaned->get_error_data() );
-		$this->assertIsArray( $concurrent );
-		$this->assertSame( [ $concurrent['attachmentId'] ], $attachment_ids() );
-		$this->assertSame( 'photo_77', get_post_meta( $concurrent['attachmentId'], '_unsplash_photo_id', true ) );
-		$this->assertSame( 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral', $concurrent['photographerUrl'] );
+		$this->assertInstanceOf( \WP_Error::class, $concurrent );
+		$this->assertSame( 'bricks_mcp_unsplash_import_in_progress', $concurrent->get_error_code() );
+		$this->assertSame( [ 'status' => 409 ], $concurrent->get_error_data() );
+		$this->assertSame( [], $attachment_ids() );
+		$after_cleanup = $import();
+		$this->assertIsArray( $after_cleanup );
+		$this->assertSame( [ $after_cleanup['attachmentId'] ], $attachment_ids() );
+		$this->assertSame( 'photo_77', get_post_meta( $after_cleanup['attachmentId'], '_unsplash_photo_id', true ) );
+		$this->assertSame( 'https://unsplash.com?utm_source=bricks_mcp&utm_medium=referral', $after_cleanup['photographerUrl'] );
 
 		// An editor's retry that runs just before or as the attribution write fails, and sees the photographer renamed,
 		// completes the unfinished upload, which stays: a failed import never deletes an attachment that a retry has
@@ -3385,6 +3388,140 @@ final class MediaTest extends TestCase {
 		$this->assertSame( 'bricks_mcp_unsplash_attach_failed', $attach_error->get_error_code() );
 		$this->assertSame( 500, $attach_error->get_error_data()['status'] );
 		$this->assertSame( 'photo_77', get_post_meta( $attach_error->get_error_data()['attachmentId'], '_unsplash_photo_id', true ) );
+	}
+
+	public function test_import_unsplash_refuses_reentry_during_upload(): void {
+		$second = null;
+		$import = $this->register_unsplash_import_fixture(
+			static function () use ( &$import, &$second ): void {
+				$second = $import();
+			}
+		);
+
+		$first = $import();
+
+		$this->assertIsArray( $first );
+		$this->assertInstanceOf( \WP_Error::class, $second );
+		$this->assertSame( 'bricks_mcp_unsplash_import_in_progress', $second->get_error_code() );
+		$this->assertSame( [ 'status' => 409 ], $second->get_error_data() );
+		$this->assertSame( [ $first['attachmentId'] ], array_keys( $GLOBALS['_bricks_mcp_test_posts'] ) );
+		$this->assertSame( [], $GLOBALS['_bricks_mcp_test_db_named_locks'] );
+
+		$retry = $import();
+
+		$this->assertIsArray( $retry );
+		$this->assertSame( $first['attachmentId'], $retry['attachmentId'] );
+		$this->assertTrue( $retry['duplicate'] );
+	}
+
+	public function test_import_unsplash_rechecks_for_a_published_photo_after_a_cached_miss(): void {
+		$import = $this->register_unsplash_import_fixture();
+		$lookup = $GLOBALS['_bricks_mcp_test_get_posts_return'];
+		$cached = null;
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ) use ( $lookup, &$cached ): array {
+			if ( false === ( $args['cache_results'] ?? true ) ) {
+				return $lookup( $args );
+			}
+			return $cached ??= $lookup( $args );
+		};
+		$respond = $GLOBALS['_bricks_mcp_test_media_http_handler'];
+		$first   = null;
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function ( string $url ) use ( $respond, $import, &$first ): array {
+			$GLOBALS['_bricks_mcp_test_media_http_handler'] = $respond;
+			$first = $import();
+			return $respond( $url );
+		};
+
+		$second = $import();
+
+		$this->assertIsArray( $first );
+		$this->assertInstanceOf( \WP_Error::class, $second );
+		$this->assertSame( 'bricks_mcp_unsplash_import_in_progress', $second->get_error_code() );
+		$this->assertSame( [ 'status' => 409 ], $second->get_error_data() );
+		$this->assertSame( [ $first['attachmentId'] ], array_keys( $GLOBALS['_bricks_mcp_test_posts'] ) );
+	}
+
+	public function test_import_unsplash_distinguishes_a_held_lock_from_an_unavailable_lock(): void {
+		global $wpdb;
+
+		$import = $this->register_unsplash_import_fixture();
+		$other_connection = new \wpdb();
+		$lock_name = 'bricks_mcp_unsplash_' . md5( DB_NAME . '|' . $wpdb->options . '|race_347' );
+		$this->assertSame( '1', $other_connection->get_var( $other_connection->prepare( 'SELECT GET_LOCK( %s, 0 )', $lock_name ) ) );
+		try {
+			$contended = $import();
+			$this->assertInstanceOf( \WP_Error::class, $contended );
+			$this->assertSame( 'bricks_mcp_unsplash_import_in_progress', $contended->get_error_code() );
+			$this->assertSame( [ 'status' => 409 ], $contended->get_error_data() );
+			$this->assertSame( [], $GLOBALS['_bricks_mcp_test_posts'] );
+		} finally {
+			$other_connection->get_var( $other_connection->prepare( 'SELECT RELEASE_LOCK( %s )', $lock_name ) );
+		}
+
+		$wpdb->named_locks_available = false;
+		try {
+			$unlocked = $import();
+			$this->assertIsArray( $unlocked );
+			$this->assertFalse( $unlocked['duplicate'] );
+			$this->assertSame( 'race_347', get_post_meta( $unlocked['attachmentId'], '_unsplash_photo_id', true ) );
+		} finally {
+			$wpdb->named_locks_available = true;
+		}
+	}
+
+	private function register_unsplash_import_fixture( ?callable $during_upload = null ): \Closure {
+		\Bricks\Database::$global_settings = [ 'apiKeyUnsplash' => 'test-key' ];
+		$image_url = 'https://images.unsplash.com/race-347';
+		$GLOBALS['_bricks_mcp_test_media_http_handler'] = static function ( string $url ) use ( $image_url ): array {
+			if ( $image_url === $url ) {
+				return [
+					'response' => [ 'code' => 200 ],
+					'headers'  => [ 'content-type' => 'image/webp' ],
+					'body'     => 'RIFFwebpdata',
+				];
+			}
+			return [
+				'response' => [ 'code' => 200 ],
+				'body'     => (string) wp_json_encode(
+					[
+						'id'   => 'race_347',
+						'urls' => [ 'regular' => $image_url ],
+						'user' => [ 'name' => 'Pat' ],
+					]
+				),
+			];
+		};
+		$GLOBALS['_bricks_mcp_test_get_posts_return'] = static function ( array $args ): array {
+			$ids = [];
+			foreach ( $GLOBALS['_bricks_mcp_test_posts'] as $id => $post ) {
+				if ( $args['post_type'] === $post->post_type && $args['post_status'] === $post->post_status && $args['meta_value'] === get_post_meta( $id, $args['meta_key'], true ) ) {
+					$ids[] = $id;
+				}
+			}
+			return array_slice( array_reverse( $ids ), 0, $args['posts_per_page'] );
+		};
+		wp_register_ability(
+			'bricks/upload-media',
+			[
+				'execute_callback' => static function () use ( $during_upload ): array {
+					$id = 101 + count( $GLOBALS['_bricks_mcp_test_posts'] );
+					bricks_mcp_test_add_post(
+						[
+							'ID'          => $id,
+							'post_type'   => 'attachment',
+							'post_status' => 'inherit',
+							'post_parent' => 0,
+						]
+					);
+					if ( 101 === $id && null !== $during_upload ) {
+						$during_upload();
+					}
+					return [ 'id' => $id ];
+				},
+			]
+		);
+
+		return static fn(): array|\WP_Error => wp_get_ability( 'bricks-mcp/import-unsplash-photo' )->execute( [ 'photoId' => 'race_347' ] );
 	}
 
 	/**

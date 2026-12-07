@@ -88,7 +88,7 @@ The plugin updates from GitHub Releases. The updater offers an update only for t
 
 - No own REST route, no stdio or WebSocket transport, no background process.
 - No `eval()`, shell commands or `unserialize()` on user input.
-- No raw SQL on user input. The only direct query deletes this plugin's own rate limit transients on uninstall.
+- No raw SQL on user input. Unsplash import uses prepared queries for per-photo database locks.
 - No file writes outside the media library. Unsplash imports use `bricks/upload-media`.
 - No access without WordPress authentication. Ability permission checks need a logged-in user.
 - No cross-site access. The plugin works on the single site it is installed on.

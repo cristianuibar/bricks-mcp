@@ -71,7 +71,7 @@ Every ability is registered with the WordPress Abilities API and marked public, 
 | `bricks-mcp/create-global-class-category` | Creates a global class category. | Write |
 | `bricks-mcp/delete-global-class-category` | Deletes a category and moves its classes to Uncategorized. | Write (destructive) |
 | `bricks-mcp/search-unsplash` | Searches Unsplash with the API key saved in Bricks settings. | Read |
-| `bricks-mcp/import-unsplash-photo` | Imports an Unsplash photo into the media library through `bricks/upload-media`, with attribution. | Write |
+| `bricks-mcp/import-unsplash-photo` | Imports an Unsplash photo into the media library through `bricks/upload-media`, with attribution. If another import of the same photo is in progress or just finished, retry after `409` (`bricks_mcp_unsplash_import_in_progress`). | Write |
 | `bricks-mcp/list-adobe-fonts` | Lists cached Adobe Fonts families and the Bricks font-loading settings. | Read |
 | `bricks-mcp/update-font-settings` | Updates `disableGoogleFonts`, `webfontLoading`, `customFontsPreload` and `googleFontsFilesystem`. | Write |
 | `bricks-mcp/diagnose-page` | Lints the stored element data of a page, header or footer and names the Bricks ability that fixes each problem. Also reports the Bricks SEO and Open Graph tags `get-seo` warns about, a page template the theme does not have and unregistered legacy shortcodes in the fallback `post_content` of a page without an excerpt. | Read |
