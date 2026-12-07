@@ -457,103 +457,138 @@ final class Media implements Module {
 			);
 		}
 
-		$downloaded = $this->download_unsplash_image( $image_url, $photo_id );
-		if ( is_wp_error( $downloaded ) ) {
-			return $downloaded;
+		global $wpdb;
+		static $held_locks = [];
+
+		$lock_name   = 'bricks_mcp_unsplash_' . md5( ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . '|' . $wpdb->options . '|' . $photo_id );
+		$lock_result = '0';
+		if ( ! isset( $held_locks[ $lock_name ] ) ) {
+			$suppressed = $wpdb->suppress_errors( true );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- MySQL advisory locks are connection-scoped and require a live query.
+			$lock_result = (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 0 )', $lock_name ) );
+			$wpdb->suppress_errors( $suppressed );
 		}
 
-		$download_location = isset( $photo['links']['download_location'] ) && is_string( $photo['links']['download_location'] )
-			? $photo['links']['download_location']
-			: '';
-		$this->ping_unsplash_download( $download_location, $api_key );
-
-		$caption = '' !== $photographer
-			/* translators: %s: photographer name */
-			? sprintf( __( 'Photo by %s on Unsplash', 'bricks-mcp' ), $photographer )
-			: __( 'Photo on Unsplash', 'bricks-mcp' );
-
-		$default_alt   = $this->extract_photo_text( $photo, 'alt_description', 'description' );
-		$default_title = $this->extract_photo_text( $photo, 'description', 'alt_description' );
-
-		$alt   = isset( $input['alt'] ) && is_string( $input['alt'] ) && '' !== trim( $input['alt'] )
-			? sanitize_text_field( $input['alt'] )
-			: $default_alt;
-		$title = isset( $input['title'] ) && is_string( $input['title'] ) && '' !== trim( $input['title'] )
-			? sanitize_text_field( $input['title'] )
-			: ( '' !== $default_title ? $default_title : 'Unsplash ' . $photo_id );
-
-		$upload_input = [
-			'base64'   => $downloaded['base64'],
-			'filename' => $downloaded['filename'],
-			'title'    => $title,
-			'caption'  => $caption,
-		];
-		if ( '' !== $alt ) {
-			$upload_input['alt'] = $alt;
+		$acquired = '1' === $lock_result;
+		if ( $acquired ) {
+			$held_locks[ $lock_name ] = true;
 		}
 
-		$uploaded = Access::run_bricks_ability( 'bricks/upload-media', $upload_input );
-		if ( is_wp_error( $uploaded ) ) {
-			return $uploaded;
-		}
-
-		$attachment_id = is_array( $uploaded ) && isset( $uploaded['id'] ) ? (int) $uploaded['id'] : 0;
-		if ( $attachment_id <= 0 ) {
-			return new \WP_Error(
-				'bricks_mcp_upload_failed',
-				__( 'Bricks upload-media did not return a valid attachment ID.', 'bricks-mcp' ),
-				[ 'status' => 500 ]
-			);
-		}
-
-		// The photo ID goes first, so a retry finds this attachment by it; only a failure here leaves it unfindable.
-		if ( ! $this->write_unsplash_meta( $attachment_id, [ self::UNSPLASH_META_KEY => $photo_id ] ) ) {
-			// A retry cannot find an attachment without the photo ID, so remove it rather than leave a duplicate.
-			$error_data = [ 'status' => 500 ];
-			if ( ! wp_delete_attachment( $attachment_id, true ) ) {
-				$error_data['attachmentId'] = $attachment_id;
+		try {
+			if ( '0' === $lock_result || ( $acquired && null !== $this->find_existing_unsplash_attachment( $photo_id, [], false ) ) ) {
+				return new \WP_Error(
+					'bricks_mcp_unsplash_import_in_progress',
+					__( 'An import of this Unsplash photo is in progress or has just completed. Retry the import.', 'bricks-mcp' ),
+					[ 'status' => 409 ]
+				);
 			}
 
-			return $this->unsplash_meta_error( $error_data );
-		}
+			$downloaded = $this->download_unsplash_image( $image_url, $photo_id );
+			if ( is_wp_error( $downloaded ) ) {
+				return $downloaded;
+			}
 
-		// The pending mark lets any retry complete a failed attribution. If it does not persist, a retry still finds
-		// this attachment by its photo ID, without a credit URL, and completes it when the caller can edit it.
-		$this->write_unsplash_meta( $attachment_id, [ self::UNSPLASH_PENDING_META_KEY => '1' ] );
+			$download_location = isset( $photo['links']['download_location'] ) && is_string( $photo['links']['download_location'] )
+				? $photo['links']['download_location']
+				: '';
+			$this->ping_unsplash_download( $download_location, $api_key );
 
-		$recorded = $this->record_unsplash_attribution( $attachment_id, $photographer, $photographer_url );
-		if ( is_wp_error( $recorded ) ) {
-			return $recorded;
-		}
+			$caption = '' !== $photographer
+				/* translators: %s: photographer name */
+				? sprintf( __( 'Photo by %s on Unsplash', 'bricks-mcp' ), $photographer )
+				: __( 'Photo on Unsplash', 'bricks-mcp' );
 
-		$saved_credit = $this->saved_unsplash_credit( $attachment_id );
-		if ( null !== $saved_credit ) {
-			$photographer     = $saved_credit['name'];
-			$photographer_url = $saved_credit['url'];
-		}
+			$default_alt   = $this->extract_photo_text( $photo, 'alt_description', 'description' );
+			$default_title = $this->extract_photo_text( $photo, 'description', 'alt_description' );
 
-		if ( $post_id > 0 ) {
-			$attached = $this->attach_to_post( $attachment_id, $post_id );
-			if ( is_wp_error( $attached ) ) {
-				return $attached;
+			$alt   = isset( $input['alt'] ) && is_string( $input['alt'] ) && '' !== trim( $input['alt'] )
+				? sanitize_text_field( $input['alt'] )
+				: $default_alt;
+			$title = isset( $input['title'] ) && is_string( $input['title'] ) && '' !== trim( $input['title'] )
+				? sanitize_text_field( $input['title'] )
+				: ( '' !== $default_title ? $default_title : 'Unsplash ' . $photo_id );
+
+			$upload_input = [
+				'base64'   => $downloaded['base64'],
+				'filename' => $downloaded['filename'],
+				'title'    => $title,
+				'caption'  => $caption,
+			];
+			if ( '' !== $alt ) {
+				$upload_input['alt'] = $alt;
+			}
+
+			$uploaded = Access::run_bricks_ability( 'bricks/upload-media', $upload_input );
+			if ( is_wp_error( $uploaded ) ) {
+				return $uploaded;
+			}
+
+			$attachment_id = is_array( $uploaded ) && isset( $uploaded['id'] ) ? (int) $uploaded['id'] : 0;
+			if ( $attachment_id <= 0 ) {
+				return new \WP_Error(
+					'bricks_mcp_upload_failed',
+					__( 'Bricks upload-media did not return a valid attachment ID.', 'bricks-mcp' ),
+					[ 'status' => 500 ]
+				);
+			}
+
+			// The photo ID goes first, so a retry finds this attachment by it; only a failure here leaves it unfindable.
+			if ( ! $this->write_unsplash_meta( $attachment_id, [ self::UNSPLASH_META_KEY => $photo_id ] ) ) {
+				// A retry cannot find an attachment without the photo ID, so remove it rather than leave a duplicate.
+				$error_data = [ 'status' => 500 ];
+				if ( ! wp_delete_attachment( $attachment_id, true ) ) {
+					$error_data['attachmentId'] = $attachment_id;
+				}
+
+				return $this->unsplash_meta_error( $error_data );
+			}
+
+			// The pending mark lets any retry complete a failed attribution. If it does not persist, a retry still finds
+			// this attachment by its photo ID, without a credit URL, and completes it when the caller can edit it.
+			$this->write_unsplash_meta( $attachment_id, [ self::UNSPLASH_PENDING_META_KEY => '1' ] );
+
+			$recorded = $this->record_unsplash_attribution( $attachment_id, $photographer, $photographer_url );
+			if ( is_wp_error( $recorded ) ) {
+				return $recorded;
+			}
+
+			$saved_credit = $this->saved_unsplash_credit( $attachment_id );
+			if ( null !== $saved_credit ) {
+				$photographer     = $saved_credit['name'];
+				$photographer_url = $saved_credit['url'];
+			}
+
+			if ( $post_id > 0 ) {
+				$attached = $this->attach_to_post( $attachment_id, $post_id );
+				if ( is_wp_error( $attached ) ) {
+					return $attached;
+				}
+			}
+
+			return [
+				'attachmentId'    => $attachment_id,
+				'url'             => (string) ( $uploaded['url'] ?? '' ),
+				'title'           => (string) ( $uploaded['title'] ?? $title ),
+				'alt'             => (string) ( $uploaded['alt'] ?? $alt ),
+				'caption'         => $caption,
+				'mimeType'        => (string) ( $uploaded['mimeType'] ?? '' ),
+				'width'           => (int) ( $uploaded['width'] ?? 0 ),
+				'height'          => (int) ( $uploaded['height'] ?? 0 ),
+				'postId'          => $post_id,
+				'unsplashPhotoId' => $photo_id,
+				'photographer'    => '' !== $photographer ? $photographer : null,
+				'photographerUrl' => $photographer_url,
+				'duplicate'       => false,
+			];
+		} finally {
+			if ( $acquired ) {
+				unset( $held_locks[ $lock_name ] );
+				$suppressed = $wpdb->suppress_errors( true );
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release the advisory lock on the connection that acquired it.
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $lock_name ) );
+				$wpdb->suppress_errors( $suppressed );
 			}
 		}
-
-		return [
-			'attachmentId'    => $attachment_id,
-			'url'             => (string) ( $uploaded['url'] ?? '' ),
-			'title'           => (string) ( $uploaded['title'] ?? $title ),
-			'alt'             => (string) ( $uploaded['alt'] ?? $alt ),
-			'caption'         => $caption,
-			'mimeType'        => (string) ( $uploaded['mimeType'] ?? '' ),
-			'width'           => (int) ( $uploaded['width'] ?? 0 ),
-			'height'          => (int) ( $uploaded['height'] ?? 0 ),
-			'postId'          => $post_id,
-			'unsplashPhotoId' => $photo_id,
-			'photographer'    => '' !== $photographer ? $photographer : null,
-			'photographerUrl' => $photographer_url,
-			'duplicate'       => false,
-		];
 	}
 
 	/**
@@ -1453,11 +1488,12 @@ final class Media implements Module {
 	/**
 	 * Find an already-imported WordPress attachment by Unsplash photo ID.
 	 *
-	 * @param string $photo_id Unsplash photo ID.
-	 * @param int[]  $exclude  Attachment IDs to skip.
+	 * @param string $photo_id      Unsplash photo ID.
+	 * @param int[]  $exclude       Attachment IDs to skip.
+	 * @param bool   $cache_results Whether to use the post query cache.
 	 * @return int|null
 	 */
-	private function find_existing_unsplash_attachment( string $photo_id, array $exclude = [] ): ?int {
+	private function find_existing_unsplash_attachment( string $photo_id, array $exclude = [], bool $cache_results = true ): ?int {
 		$existing = get_posts(
 			[
 				'post_type'      => 'attachment',
@@ -1469,6 +1505,7 @@ final class Media implements Module {
 				'meta_type'      => 'BINARY',
 				'posts_per_page' => 1,
 				'fields'         => 'ids',
+				'cache_results'  => $cache_results,
 			]
 		);
 

@@ -12,6 +12,10 @@
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedClassFound
 // phpcs:disable Generic.Files.OneObjectStructurePerFile.MultipleFound
 
+if ( ! defined( 'DB_NAME' ) ) {
+	define( 'DB_NAME', 'wordpress_test' );
+}
+
 /**
  * Reset every in-memory store shared by the stubs.
  *
@@ -31,6 +35,7 @@ function bricks_mcp_test_reset(): void {
 	$GLOBALS['_bricks_mcp_test_abilities']          = [];
 	$GLOBALS['_bricks_mcp_test_ability_categories'] = [];
 	$GLOBALS['_bricks_mcp_test_ability_calls']      = [];
+	$GLOBALS['_bricks_mcp_test_db_named_locks']    = [];
 	$GLOBALS['_bricks_mcp_test_actions']            = [];
 	$GLOBALS['_bricks_mcp_test_page_templates']     = [];
 	$GLOBALS['shortcode_tags']                      = [];
@@ -273,6 +278,8 @@ if ( ! class_exists( 'wpdb' ) ) {
 		/** @var string Error of the last query, empty when it succeeded. */
 		public string $last_error = '';
 
+		public bool $named_locks_available = true;
+
 		/**
 		 * Insert a post meta row. The in-memory store keeps the value unserialized.
 		 *
@@ -344,6 +351,48 @@ if ( ! class_exists( 'wpdb' ) ) {
 				},
 				$query
 			);
+		}
+
+		public bool $suppress_errors = false;
+
+		public function suppress_errors( bool $suppress = true ): bool {
+			$previous              = $this->suppress_errors;
+			$this->suppress_errors = $suppress;
+			return $previous;
+		}
+
+		public function get_var( ?string $query = null, int $x = 0, int $y = 0 ): ?string {
+			$this->last_error = '';
+			if ( 1 === preg_match( "/^SELECT GET_LOCK\(\s*'([^']+)'\s*,\s*0\s*\)$/i", $query ?? '', $matches ) ) {
+				$name = $matches[1];
+				if ( ! $this->named_locks_available || strlen( $name ) > 64 ) {
+					return null;
+				}
+				$lock = $GLOBALS['_bricks_mcp_test_db_named_locks'][ $name ] ?? [ 'owner' => $this, 'count' => 0 ];
+				if ( $this !== $lock['owner'] ) {
+					return '0';
+				}
+				++$lock['count'];
+				$GLOBALS['_bricks_mcp_test_db_named_locks'][ $name ] = $lock;
+				return '1';
+			}
+			if ( 1 === preg_match( "/^SELECT RELEASE_LOCK\(\s*'([^']+)'\s*\)$/i", $query ?? '', $matches ) ) {
+				$name = $matches[1];
+				$lock = $GLOBALS['_bricks_mcp_test_db_named_locks'][ $name ] ?? null;
+				if ( null === $lock ) {
+					return null;
+				}
+				if ( $this !== $lock['owner'] ) {
+					return '0';
+				}
+				if ( 1 === $lock['count'] ) {
+					unset( $GLOBALS['_bricks_mcp_test_db_named_locks'][ $name ] );
+				} else {
+					--$GLOBALS['_bricks_mcp_test_db_named_locks'][ $name ]['count'];
+				}
+				return '1';
+			}
+			throw new LogicException( "Unsupported query: {$query}" );
 		}
 
 		/**
