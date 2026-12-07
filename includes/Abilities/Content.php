@@ -1562,6 +1562,17 @@ final class Content implements Module {
 
 			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as update_metadata() does.
 			if ( null === apply_filters( 'update_post_metadata', null, $post_id, '_wp_page_template', $default, $template ) ) {
+				// Run update_metadata()'s actions around the write, so listeners such as translation sync see the reset.
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the rows update_metadata() reports, read as it reads them.
+				$meta_ids = $wpdb->get_col( $wpdb->prepare( "SELECT meta_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND post_id = %d", '_wp_page_template', $post_id ) );
+
+				foreach ( $meta_ids as $meta_id ) {
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as update_metadata() does.
+					do_action( 'update_post_meta', (int) $meta_id, $post_id, '_wp_page_template', $default );
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as update_metadata() does.
+					do_action( 'update_postmeta', (int) $meta_id, $post_id, '_wp_page_template', maybe_serialize( $default ) );
+				}
+
 				// The template was checked for the saved status, so write only while the post still has it: a status saved meanwhile may make the template valid.
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- update_post_meta() cannot match the old value in its UPDATE; the meta cache is cleared below.
 				$written = $wpdb->query(
@@ -1575,10 +1586,21 @@ final class Content implements Module {
 					)
 				);
 				$reset = $written > 0;
+				wp_cache_delete( $post_id, 'post_meta' );
+
+				foreach ( $reset ? $meta_ids : [] as $meta_id ) {
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as update_metadata() does.
+					do_action( 'updated_post_meta', (int) $meta_id, $post_id, '_wp_page_template', $default );
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as update_metadata() does.
+					do_action( 'updated_postmeta', (int) $meta_id, $post_id, '_wp_page_template', maybe_serialize( $default ) );
+				}
 
 				// A template inherited from a registered meta default has no row to update, so add one set to default, as update_metadata() does through add_metadata().
 				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's filter, run as add_metadata() does.
 				if ( 0 === $written && null === apply_filters( 'add_post_metadata', null, $post_id, '_wp_page_template', $default, false ) ) {
+					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as add_metadata() does.
+					do_action( 'add_post_meta', $post_id, '_wp_page_template', $default );
+
 					// Add it only while the post has no template row and keeps the status the template was checked for.
 					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- add_post_meta() cannot check the post status or a concurrent row in its INSERT; the meta cache is cleared below.
 					$added = $wpdb->query(
@@ -1593,10 +1615,14 @@ final class Content implements Module {
 						)
 					);
 					$reset = $added > 0;
+					wp_cache_delete( $post_id, 'post_meta' );
+
+					if ( $reset ) {
+						// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as add_metadata() does.
+						do_action( 'added_post_meta', (int) $wpdb->insert_id, $post_id, '_wp_page_template', $default );
+					}
 				}
 			}
-
-			wp_cache_delete( $post_id, 'post_meta' );
 
 			if ( $reset ) {
 				wp_cache_set_posts_last_changed();
