@@ -967,6 +967,80 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * Pages with and without a link that looks up an id.
+	 *
+	 * @return array<string, array{0: string, 1: bool, 2: array<int, int>}>
+	 */
+	public static function id_lookup_pages(): array {
+		return [
+			'no aria-labelledby or #fragment link' => [ '/contact/', false, [ 7 ] ],
+			'#fragment to an id in the footer'     => [ '#contact', true, [ 7, 51, 52 ] ],
+		];
+	}
+
+	/**
+	 * A page whose links have no aria-labelledby and no #fragment still resolved its templates and read the active header and footer (#826).
+	 *
+	 * @dataProvider id_lookup_pages
+	 * @param string          $url      Link URL of the page's button.
+	 * @param bool            $resolves Whether the active templates are resolved.
+	 * @param array<int, int> $reads    Post ids whose elements are read.
+	 * @return void
+	 */
+	public function test_header_and_footer_are_read_only_when_a_link_looks_up_an_id( string $url, bool $resolves, array $reads ): void {
+		$read     = [];
+		$elements = [
+			51 => [ $this->element( 'hdr001', 'heading', [ 'text' => 'Acme' ] ) ],
+			7  => [
+				$this->element( 'hd0001', 'heading', [ 'text' => 'Pricing' ] ),
+				$this->element(
+					'btn001',
+					'button',
+					[
+						'text' => 'Contact',
+						'link' => [ 'url' => $url ],
+					]
+				),
+			],
+			52 => [ $this->element( 'ftr001', 'div', [ '_cssId' => 'contact' ] ) ],
+		];
+		wp_register_ability(
+			'bricks/get-page-elements',
+			[
+				'execute_callback' => static function ( array $input ) use ( $elements, &$read ): array {
+					$read[] = $input['postId'];
+
+					return [ 'elements' => $elements[ $input['postId'] ] ];
+				},
+			]
+		);
+
+		foreach ( ( new Builder( BuilderDatabase::class ) )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+
+		$saved                          = [ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches, BuilderDatabase::$query_context ];
+		BuilderDatabase::$resolved      = [
+			'header' => 51,
+			'footer' => 52,
+		];
+		BuilderDatabase::$template_ids  = [ 'body' => range( 100, 299 ) ];
+		BuilderDatabase::$matches       = [];
+		BuilderDatabase::$query_context = [];
+
+		try {
+			$report   = $this->diagnose();
+			$resolved = BuilderDatabase::$query_context;
+		} finally {
+			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches, BuilderDatabase::$query_context ] = $saved;
+		}
+
+		$this->assertSame( 'clean', $report['status'] );
+		$this->assertSame( $reads, $read );
+		$this->assertSame( $resolves, [] !== $resolved );
+	}
+
+	/**
 	 * A public icon whose aria-labelledby points to a header heading Bricks renders only for logged-in visitors was reported
 	 * named, although logged-out visitors hear the link without one (#823).
 	 *
