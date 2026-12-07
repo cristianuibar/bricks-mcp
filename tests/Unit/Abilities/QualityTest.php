@@ -967,6 +967,57 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A named footer duplicate cleared the warning when the empty first match in the header could not be read (#824).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_keeps_the_warning_when_the_header_cannot_be_read(): void {
+		$elements = [
+			51 => [ $this->element( 'hdr001', 'text-basic', [ '_cssId' => 'account-caption', 'text' => '' ] ) ],
+			7  => [
+				$this->element(
+					'icon01',
+					'icon',
+					[
+						'link'        => [ 'url' => '/account/' ],
+						'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'account-caption' ] ],
+					]
+				),
+			],
+			52 => [ $this->element( 'ftr001', 'text-basic', [ '_cssId' => 'account-caption', 'text' => 'My account' ] ) ],
+		];
+		wp_register_ability(
+			'bricks/get-page-elements',
+			[
+				'permission_callback' => static fn( array $input ): bool => current_user_can( 'edit_post', $input['postId'] ),
+				'execute_callback'    => static fn( array $input ): array => [ 'elements' => $elements[ $input['postId'] ] ],
+			]
+		);
+		foreach ( ( new Builder( BuilderDatabase::class ) )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+
+		$saved                         = [ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ];
+		BuilderDatabase::$resolved     = [
+			'header' => 51,
+			'footer' => 52,
+		];
+		BuilderDatabase::$template_ids = [];
+		BuilderDatabase::$matches      = [];
+
+		$expected = [ 'link_without_accessible_name' => [ 'icon01' ] ];
+		try {
+			$this->assertSame( $expected, $this->ids_by_type( $this->diagnose() ) );
+
+			$GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][51] = false;
+			$this->assertSame( $expected, $this->ids_by_type( $this->diagnose() ) );
+		} finally {
+			unset( $GLOBALS['_bricks_mcp_test_object_caps']['edit_post'][51] );
+			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ] = $saved;
+		}
+	}
+
+	/**
 	 * A public icon whose aria-labelledby points to a header heading Bricks renders only for logged-in visitors was reported
 	 * named, although logged-out visitors hear the link without one (#823).
 	 *

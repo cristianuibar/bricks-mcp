@@ -341,11 +341,11 @@ final class Quality implements Module {
 	/**
 	 * Elements of the active header and footer templates Bricks renders around a post, as element lists in render order (header first).
 	 *
-	 * Each read keeps the permission check of its ability; a template that cannot be resolved or read is left out.
+	 * Each read keeps the permission check of its ability. A resolved template that cannot be read holds a null in render order.
 	 * A template post is rendered inside other pages, so it has no header or footer of its own here.
 	 *
 	 * @param int $post_id Post ID.
-	 * @return array{header?: array<int, array<int, array<string, mixed>>>, footer?: array<int, array<int, array<string, mixed>>>}
+	 * @return array{header?: array<int, array<int, array<string, mixed>>|null>, footer?: array<int, array<int, array<string, mixed>>|null>}
 	 */
 	private function template_areas( int $post_id ): array {
 		if ( 'bricks_template' === get_post_type( $post_id ) ) {
@@ -362,11 +362,12 @@ final class Quality implements Module {
 
 		foreach ( [ 'header', 'footer' ] as $slot ) {
 			foreach ( (array) ( $resolved['slots'][ $slot ]['activeIds'] ?? [] ) as $template_id ) {
-				$read = is_int( $template_id ) && $template_id > 0 ? Access::run_bricks_ability( 'bricks/get-page-elements', [ 'postId' => $template_id ] ) : null;
-
-				if ( is_array( $read ) && is_array( $read['elements'] ?? null ) ) {
-					$areas[ $slot ][] = array_values( array_filter( $read['elements'], 'is_array' ) );
+				if ( ! is_int( $template_id ) || $template_id <= 0 ) {
+					continue;
 				}
+
+				$read             = Access::run_bricks_ability( 'bricks/get-page-elements', [ 'postId' => $template_id ] );
+				$areas[ $slot ][] = is_array( $read ) && is_array( $read['elements'] ?? null ) ? array_values( array_filter( $read['elements'], 'is_array' ) ) : null;
 			}
 		}
 
@@ -711,9 +712,9 @@ final class Quality implements Module {
 	/**
 	 * Run every element check.
 	 *
-	 * @param array<int, array<string, mixed>> $elements  Elements of the page.
-	 * @param array<string, mixed>             $context   Reference data.
-	 * @param array<string, array<int, array>> $templates Header and footer elements rendered around the page, from template_areas().
+	 * @param array<int, array<string, mixed>>      $elements  Elements of the page.
+	 * @param array<string, mixed>                  $context   Reference data.
+	 * @param array<string, array<int, array|null>> $templates Header and footer elements rendered around the page, from template_areas().
 	 * @return array<int, array<string, mixed>>
 	 */
 	private function lint_elements( array $elements, array $context, array $templates ): array {
@@ -1086,7 +1087,7 @@ final class Quality implements Module {
 
 		if ( [] !== $targets ) {
 			$message = in_array( null, $targets, true )
-				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), or to an element Bricks renders only when its conditions match, so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
+				? 'Element %1$s (%2$s) is a link whose aria-labelledby may match an element in an earlier template that could not be read, or points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), or to an element Bricks renders only when its conditions match, so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
 				: 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.';
 
 			// An image keeps its link settings in url, see link_of().
@@ -1316,30 +1317,37 @@ final class Quality implements Module {
 	}
 
 	/**
-	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked, an image alt comes from dynamic data or the name shows only when element conditions match.
+	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant.
+	 * A name is unknown (null) when its first match may be inside an unreadable template, its text HTML could not be checked, its image alt comes from dynamic data or it shows only when element conditions match.
 	 *
 	 * Only ids an aria-labelledby on the page references are checked, so an image no label points to reads no attachment meta; other ids hold null.
 	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
 	 * The names of <a> elements in text HTML are kept apart under names, as a fragment scrolls to them but aria-labelledby does not; text HTML with a name that could not be parsed is under uncheckedNames.
 	 *
-	 * @param array<int, array<int, array<string, mixed>>> $areas Element lists of the rendered page (header, page, footer) in render order.
+	 * @param array<int, array<int, array<string, mixed>>|null> $areas Element lists of the rendered page (header, page, footer) in render order, with null for an unreadable template.
 	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>, names: array<string, bool>, uncheckedNames: array<int, string>}
 	 */
 	private function label_ids( array $areas ): array {
 		$referenced = [];
 
 		foreach ( $areas as $elements ) {
-			foreach ( $elements as $element ) {
+			foreach ( $elements ?? [] as $element ) {
 				$referenced += array_flip( $this->labelledby_refs( $this->settings_of( $element ) ) );
 			}
 		}
 
-		$labels    = [];
-		$unchecked = [];
-		$names     = [];
-		$unnamed   = [];
+		$labels                      = [];
+		$unchecked                   = [];
+		$names                       = [];
+		$unnamed                     = [];
+		$earlier_template_unreadable  = false;
 
 		foreach ( $areas as $elements ) {
+			if ( null === $elements ) {
+				$earlier_template_unreadable = true;
+				continue;
+			}
+
 			// Element ids are unique only within one template, so children resolve within their own area.
 			$by_id = [];
 			$named = [];
@@ -1354,7 +1362,8 @@ final class Quality implements Module {
 			foreach ( $elements as $element ) {
 				$text    = $this->settings_of( $element )['text'] ?? null;
 				$anchors = array_fill_keys( array_map( 'strval', array_keys( $this->anchor_ids( [ $element ] ) ) ), null );
-				$checked = [] !== array_intersect_key( $anchors, $referenced );
+				// An unreadable template could contain the first match for an id found later.
+				$checked = ! $earlier_template_unreadable && [] !== array_intersect_key( $anchors, $referenced );
 				$name    = $checked ? $this->renders_name( $element, $by_id, $named ) : null;
 				$inline  = $this->inline_label_ids( $text );
 				// An element shown only when its conditions match is missing for other visitors, so its name is not confirmed.
@@ -1363,6 +1372,8 @@ final class Quality implements Module {
 
 				if ( null === $inline ) {
 					$unchecked[] = $text;
+				} elseif ( $earlier_template_unreadable ) {
+					$labels += array_fill_keys( array_keys( $inline ), null );
 				} else {
 					$labels += $limited ? array_map( static fn( bool $inline_name ): ?bool => $inline_name ? null : false, $inline ) : $inline;
 				}
