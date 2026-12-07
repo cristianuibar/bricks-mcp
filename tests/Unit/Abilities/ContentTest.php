@@ -69,7 +69,7 @@ final class ContentTest extends TestCase {
 	 * @return void
 	 */
 	protected function tearDown(): void {
-		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['wp_check_post_lock_window'], $GLOBALS['_bricks_mcp_test_hooks']['save_post'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['default_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['add_post_metadata'] );
+		unset( $GLOBALS['_bricks_mcp_test_post_locks'], $GLOBALS['_bricks_mcp_test_no_thumbnail_types'], $GLOBALS['_bricks_mcp_test_run_filters'], $GLOBALS['_bricks_mcp_test_hooks']['theme_page_templates'], $GLOBALS['_bricks_mcp_test_hooks']['wp_check_post_lock_window'], $GLOBALS['_bricks_mcp_test_hooks']['save_post'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['sanitize_post_meta__wp_page_template_for_page'], $GLOBALS['_bricks_mcp_test_hooks']['default_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['add_post_metadata'], $GLOBALS['_bricks_mcp_test_hooks']['update_post_meta'], $GLOBALS['_bricks_mcp_test_hooks']['updated_post_meta'], $GLOBALS['_bricks_mcp_test_hooks']['add_post_meta'], $GLOBALS['_bricks_mcp_test_hooks']['added_post_meta'] );
 	}
 
 	/**
@@ -1888,6 +1888,96 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
 		$this->assertSame( 'retired.php', $result->get_error_data()['pageTemplate'] );
 		$this->assertArrayNotHasKey( '_wp_page_template', $GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ] );
+	}
+
+	/**
+	 * Like update_metadata() and add_metadata(), a reset tells meta listeners, so a translation plugin that syncs the template
+	 * on updated_post_meta or added_post_meta copies default to the translation instead of keeping the retired template.
+	 *
+	 * @param bool     $inherited Whether the template comes from a registered meta default rather than a stored row.
+	 * @param string   $template  Template the theme lacks.
+	 * @param string[] $hooks     Meta actions expected, in order.
+	 * @return void
+	 */
+	#[DataProvider( 'page_template_reset_meta_actions' )]
+	public function test_status_change_runs_meta_actions_for_a_page_template_reset( bool $inherited, string $template, array $hooks ): void {
+		if ( $inherited ) {
+			$this->register_retired_page_template_default();
+		} else {
+			$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+			$GLOBALS['_bricks_mcp_test_run_filters']            = true;
+			update_post_meta( self::POST_ID, '_wp_page_template', $template );
+		}
+		$GLOBALS['_bricks_mcp_test_post_meta_cache'] = [];
+		bricks_mcp_test_add_post(
+			[
+				'ID'          => 33,
+				'post_type'   => 'page',
+				'post_status' => 'draft',
+			],
+			[ '_wp_page_template' => $template ]
+		);
+		$seen = [];
+		foreach ( [ 'update_post_meta', 'updated_post_meta' ] as $hook ) {
+			add_action(
+				$hook,
+				static function ( $meta_id, $object_id, $meta_key, $value ) use ( $hook, &$seen ): void {
+					$seen[] = [ $hook, $object_id, $meta_key, $value, get_post_meta( $object_id, $meta_key, true ) ];
+				},
+				10,
+				4
+			);
+		}
+		foreach ( [ 'add_post_meta', 'added_post_meta' ] as $hook ) {
+			add_action(
+				$hook,
+				static function ( ...$args ) use ( $hook, &$seen ): void {
+					[ $object_id, $meta_key, $value ] = 'add_post_meta' === $hook ? $args : array_slice( $args, 1 );
+					$seen[] = [ $hook, $object_id, $meta_key, $value, get_post_meta( $object_id, $meta_key, true ) ];
+				},
+				10,
+				4
+			);
+		}
+		// A translation plugin's sync: copy the post's template, as now stored, to its translation.
+		$sync = static function ( $meta_id, $object_id, $meta_key ): void {
+			if ( self::POST_ID === $object_id && '_wp_page_template' === $meta_key ) {
+				update_post_meta( 33, $meta_key, get_post_meta( $object_id, $meta_key, true ) );
+			}
+		};
+		add_action( 'updated_post_meta', $sync, 20, 3 );
+		add_action( 'added_post_meta', $sync, 20, 3 );
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertIsArray( $result );
+		$this->assertSame( $template, $result['pageTemplateReset'] );
+		$this->assertSame( 'default', get_post_meta( 33, '_wp_page_template', true ) );
+		$this->assertSame(
+			[
+				[ $hooks[0], self::POST_ID, '_wp_page_template', 'default', $template ],
+				[ $hooks[1], self::POST_ID, '_wp_page_template', 'default', 'default' ],
+			],
+			array_values( array_filter( $seen, static fn( array $event ): bool => self::POST_ID === $event[1] ) )
+		);
+	}
+
+	/**
+	 * A stored template row is updated, an inherited one is added.
+	 *
+	 * @return array<string, array{bool, string, string[]}>
+	 */
+	public static function page_template_reset_meta_actions(): array {
+		return [
+			'stored row'        => [ false, 'page-default.php', [ 'update_post_meta', 'updated_post_meta' ] ],
+			'inherited default' => [ true, 'retired.php', [ 'add_post_meta', 'added_post_meta' ] ],
+		];
 	}
 
 	/**

@@ -396,6 +396,25 @@ if ( ! class_exists( 'wpdb' ) ) {
 		}
 
 		/**
+		 * Read the meta IDs of a post's rows for one key, as update_metadata() does. The store keeps one row per key,
+		 * so its ID is the key's position among the post's meta, plus one.
+		 *
+		 * @param string $query Prepared SELECT.
+		 * @param int    $x     Column offset.
+		 * @return string[] Meta IDs, empty when the post has no row for the key.
+		 */
+		public function get_col( string $query, int $x = 0 ): array {
+			$this->last_error = '';
+			$quoted           = "'((?:[^'\\\\]|\\\\.)*)'";
+			$table            = preg_quote( $this->postmeta, '/' );
+			if ( ! preg_match( "/^\\s*SELECT\\s+meta_id\\s+FROM\\s+(?-i:{$table})\\s+WHERE\\s+meta_key\\s*=\\s*{$quoted}\\s+AND\\s+post_id\\s*=\\s*(\\d+)\\s*$/i", $query, $matches ) ) {
+				throw new LogicException( "Unsupported query: {$query}" );
+			}
+			$position = array_search( stripslashes( $matches[1] ), array_keys( $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[2] ] ?? [] ), true );
+			return false === $position ? [] : [ (string) ( $position + 1 ) ];
+		}
+
+		/**
 		 * Read one post, or one option or site-meta value serialized as MySQL returns it.
 		 *
 		 * @param string $query Prepared SELECT.
