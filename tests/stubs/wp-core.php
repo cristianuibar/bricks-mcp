@@ -568,17 +568,29 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$utf8   = static fn( string $operand ): string => "CAST\\(\\s*CONVERT\\s*\\(\\s*{$operand}\\s+USING\\s+utf8mb4\\s*\\)\\s+AS\\s+BINARY\\s*\\)";
 			$table  = preg_quote( $this->postmeta, '/' );
 			$posts  = preg_quote( $this->posts, '/' );
-			if ( ! preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s+AND\\s+{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}\\s+AND\\s+p\\.post_status\\s*=\\s*{$quoted}\\s*$/i", $query, $matches ) ) {
+			if ( ! preg_match( "/^\\s*UPDATE\\s+(?-i:{$table})\\s+pm\\s+INNER\\s+JOIN\\s+(?-i:{$posts})\\s+p\\s+ON\\s+p\\.ID\\s*=\\s*pm\\.post_id\\s+SET\\s+pm\\.meta_value\\s*=\\s*{$quoted}\\s+WHERE\\s+(.*)$/is", $query, $matches ) ) {
 				return null;
 			}
-			$post_id  = (int) $matches[2];
-			$meta_key = stripslashes( $matches[3] );
+			$where = $this->and_predicates(
+				$matches[2],
+				[
+					'post_id'     => 'pm\\.post_id\\s*=\\s*(\\d+)',
+					'meta_key'    => "pm\\.meta_key\\s*=\\s*{$quoted}",
+					'meta_value'  => "{$utf8( 'pm\\.meta_value' )}\\s*=\\s*{$utf8( $quoted )}",
+					'post_status' => "p\\.post_status\\s*=\\s*{$quoted}",
+				]
+			);
+			if ( null === $where ) {
+				return null;
+			}
+			$post_id  = (int) $where['post_id'][0];
+			$meta_key = stripslashes( $where['meta_key'][0] );
 			$meta     = $GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ] ?? [];
 			$post     = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
-			if ( ! $post || 0 !== strcasecmp( rtrim( $post->post_status, ' ' ), rtrim( stripslashes( $matches[5] ), ' ' ) ) ) {
+			if ( ! $post || 0 !== strcasecmp( rtrim( $post->post_status, ' ' ), rtrim( stripslashes( $where['post_status'][0] ), ' ' ) ) ) {
 				return 0;
 			}
-			if ( ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $matches[4] ) ) {
+			if ( ! array_key_exists( $meta_key, $meta ) || (string) maybe_serialize( $meta[ $meta_key ] ) !== stripslashes( $where['meta_value'][0] ) ) {
 				return 0;
 			}
 			$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[1] ) );
@@ -597,21 +609,64 @@ if ( ! class_exists( 'wpdb' ) ) {
 			$quoted = "'((?:[^'\\\\]|\\\\.)*)'";
 			$table  = preg_quote( $this->postmeta, '/' );
 			$posts  = preg_quote( $this->posts, '/' );
-			if ( ! preg_match( "/^\\s*INSERT\\s+INTO\\s+(?-i:{$table})\\s*\\(\\s*post_id\\s*,\\s*meta_key\\s*,\\s*meta_value\\s*\\)\\s*SELECT\\s+p\\.ID\\s*,\\s*{$quoted}\\s*,\\s*{$quoted}\\s+FROM\\s+(?-i:{$posts})\\s+p\\s+WHERE\\s+p\\.ID\\s*=\\s*(\\d+)\\s+AND\\s+p\\.post_status\\s*=\\s*{$quoted}\\s+AND\\s+NOT\\s+EXISTS\\s*\\(\\s*SELECT\\s+1\\s+FROM\\s+(?-i:{$table})\\s+pm\\s+WHERE\\s+pm\\.post_id\\s*=\\s*(\\d+)\\s+AND\\s+pm\\.meta_key\\s*=\\s*{$quoted}\\s*\\)\\s*$/i", $query, $matches ) ) {
+			$literal = "'(?:[^'\\\\]|\\\\.)*'";
+			if ( ! preg_match( "/^\\s*INSERT\\s+INTO\\s+(?-i:{$table})\\s*\\(\\s*post_id\\s*,\\s*meta_key\\s*,\\s*meta_value\\s*\\)\\s*SELECT\\s+p\\.ID\\s*,\\s*{$quoted}\\s*,\\s*{$quoted}\\s+FROM\\s+(?-i:{$posts})\\s+p\\s+WHERE\\s+(.*)$/is", $query, $matches ) ) {
 				return null;
 			}
-			$post_id  = (int) $matches[3];
+			$where = $this->and_predicates(
+				$matches[3],
+				[
+					'post_id'     => 'p\\.ID\\s*=\\s*(\\d+)',
+					'post_status' => "p\\.post_status\\s*=\\s*{$quoted}",
+					'absent'      => "NOT\\s+EXISTS\\s*\\(\\s*SELECT\\s+1\\s+FROM\\s+(?-i:{$table})\\s+pm\\s+WHERE\\s+((?:[^'()]|{$literal})*?)\\s*\\)",
+				]
+			);
+			$row   = null === $where ? null : $this->and_predicates(
+				$where['absent'][0],
+				[
+					'post_id'  => 'pm\\.post_id\\s*=\\s*(\\d+)',
+					'meta_key' => "pm\\.meta_key\\s*=\\s*{$quoted}",
+				]
+			);
+			if ( null === $row ) {
+				return null;
+			}
+			$post_id  = (int) $where['post_id'][0];
 			$meta_key = stripslashes( $matches[1] );
 			$post     = $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] ?? null;
-			if ( ! $post || 0 !== strcasecmp( rtrim( $post->post_status, ' ' ), rtrim( stripslashes( $matches[4] ), ' ' ) ) ) {
+			if ( ! $post || 0 !== strcasecmp( rtrim( $post->post_status, ' ' ), rtrim( stripslashes( $where['post_status'][0] ), ' ' ) ) ) {
 				return 0;
 			}
-			if ( array_key_exists( stripslashes( $matches[6] ), $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $matches[5] ] ?? [] ) ) {
+			if ( array_key_exists( stripslashes( $row['meta_key'][0] ), $GLOBALS['_bricks_mcp_test_post_meta'][ (int) $row['post_id'][0] ] ?? [] ) ) {
 				return 0;
 			}
 			$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $meta_key ] = maybe_unserialize( stripslashes( $matches[2] ) );
 			++$this->insert_id;
 			return 1;
+		}
+
+		/**
+		 * Match a WHERE clause made of the given predicates joined by AND, in any order, as MySQL treats them.
+		 *
+		 * @param string                $where    Text after WHERE.
+		 * @param array<string, string> $patterns Regex of each predicate, by name; each must appear once.
+		 * @return array<string, string[]>|null Each predicate's captured groups, or null when the clause holds other predicates.
+		 */
+		protected function and_predicates( string $where, array $patterns ): ?array {
+			$found = [];
+			while ( $patterns ) {
+				$next = 1 === count( $patterns ) ? '\\s*$' : '\\s+AND\\s+';
+				foreach ( $patterns as $name => $pattern ) {
+					if ( preg_match( "/^\\s*{$pattern}{$next}/is", $where, $matches ) ) {
+						$found[ $name ] = array_slice( $matches, 1 );
+						$where          = substr( $where, strlen( $matches[0] ) );
+						unset( $patterns[ $name ] );
+						continue 2;
+					}
+				}
+				return null;
+			}
+			return $found;
 		}
 
 		/**

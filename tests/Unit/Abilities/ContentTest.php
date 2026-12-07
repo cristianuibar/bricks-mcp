@@ -1586,6 +1586,58 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * @return array<string, array{0: string|null, 1: string}>
+	 */
+	public static function templates_reset_by_sql_with_meta_key_before_post_id(): array {
+		return [
+			'a stale template'                             => [ null, 'default' ],
+			'a template another request saves meanwhile' => [ 'landing.php', 'landing.php' ],
+		];
+	}
+
+	/**
+	 * The reset's UPDATE and INSERT match their predicates in any order, as MySQL does: sent with pm.meta_key before pm.post_id,
+	 * as equivalent SQL, they still reset a stale template and keep one another request saves before the reset writes.
+	 *
+	 * @param string|null $selected Template another request saves between the check and the reset, or null for none.
+	 * @param string      $expected Template stored after the status change.
+	 * @return void
+	 */
+	#[DataProvider( 'templates_reset_by_sql_with_meta_key_before_post_id' )]
+	public function test_status_change_resets_a_page_template_in_sql_with_meta_key_before_post_id( ?string $selected, string $expected ): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'page-default.php' );
+		$previous        = $GLOBALS['wpdb'];
+		$GLOBALS['wpdb'] = new class( self::POST_ID, $selected ) extends \wpdb {
+			public function __construct( private int $post_id, private ?string $selected ) {}
+
+			public function query( string $query ): int|false {
+				if ( null !== $this->selected && str_contains( $query, "'_wp_page_template'" ) ) {
+					$GLOBALS['_bricks_mcp_test_post_meta'][ $this->post_id ]['_wp_page_template'] = $this->selected;
+				}
+				return parent::query( (string) preg_replace( "/pm\\.post_id = (\\d+) AND pm\\.meta_key = ('[^']*')/", 'pm.meta_key = $2 AND pm.post_id = $1', $query ) );
+			}
+		};
+
+		try {
+			$result = $this->call(
+				'bricks-mcp/set-post-status',
+				[
+					'postId' => self::POST_ID,
+					'status' => 'publish',
+				]
+			);
+		} finally {
+			$GLOBALS['wpdb'] = $previous;
+		}
+
+		$this->assertIsArray( $result );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertSame( null === $selected ? 'page-default.php' : null, $result['pageTemplateReset'] ?? null );
+		$this->assertSame( $expected, get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+	}
+
+	/**
 	 * The reset writes only while the post keeps the status its template was checked for: a REST request that restores draft,
 	 * where draft-only.php is valid, and saves that template before the reset writes keeps it, and the restored status is reported,
 	 * also when this request still caches the published post.
