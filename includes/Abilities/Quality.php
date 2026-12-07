@@ -246,7 +246,7 @@ final class Quality implements Module {
 			$this->lint_fallback_content( $post_id, $area ),
 			$this->lint_page_settings( $post_id ),
 			$this->lint_seo_output( $post_id, $area ),
-			$this->lint_elements( $elements, $context, 'content' === $area ? $this->template_areas( $post_id ) : [] ),
+			$this->lint_elements( $elements, $context, 'content' === $area ? $this->template_areas( $post_id, $elements ) : [] ),
 			$this->skipped_checks( $context, $elements )
 		);
 		$errors   = $this->count_severity( $issues, 'error' );
@@ -343,12 +343,14 @@ final class Quality implements Module {
 	 *
 	 * Each read keeps the permission check of its ability; a template that cannot be resolved or read is left out.
 	 * A template post is rendered inside other pages, so it has no header or footer of its own here.
+	 * Only a link with aria-labelledby or a #fragment looks up ids, so a page without one resolves no templates.
 	 *
-	 * @param int $post_id Post ID.
+	 * @param int                              $post_id  Post ID.
+	 * @param array<int, array<string, mixed>> $elements Elements of the page.
 	 * @return array{header?: array<int, array<int, array<string, mixed>>>, footer?: array<int, array<int, array<string, mixed>>>}
 	 */
-	private function template_areas( int $post_id ): array {
-		if ( 'bricks_template' === get_post_type( $post_id ) ) {
+	private function template_areas( int $post_id, array $elements ): array {
+		if ( 'bricks_template' === get_post_type( $post_id ) || ! $this->looks_up_ids( $elements ) ) {
 			return [];
 		}
 
@@ -371,6 +373,25 @@ final class Quality implements Module {
 		}
 
 		return $areas;
+	}
+
+	/**
+	 * Whether a link on the page names an id through aria-labelledby or a #fragment, the only checks that read label_ids().
+	 *
+	 * @param array<int, array<string, mixed>> $elements Elements of the page.
+	 * @return bool
+	 */
+	private function looks_up_ids( array $elements ): bool {
+		foreach ( $elements as $element ) {
+			$settings = $this->settings_of( $element );
+			$link     = $this->link_of( (string) ( $element['name'] ?? '' ), $settings );
+
+			if ( null !== $link && ( [] !== $this->labelledby_refs( $settings ) || str_starts_with( is_string( $link['url'] ?? null ) ? trim( $link['url'] ) : '', '#' ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
