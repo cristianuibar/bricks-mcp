@@ -1319,7 +1319,7 @@ final class Quality implements Module {
 	 * Whether the element with each HTML id renders a name through its text, image alt, aria-label, title or a descendant; null when its text HTML could not be checked, an image alt comes from dynamic data or the name shows only when element conditions match.
 	 *
 	 * Only ids an aria-labelledby on the page references are checked, so an image no label points to reads no attachment meta; other ids hold null.
-	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
+	 * Text HTML that could not be parsed is kept whole under unchecked. Referenced ids found in it hold null in render order.
 	 * The names of <a> elements in text HTML are kept apart under names, as a fragment scrolls to them but aria-labelledby does not; text HTML with a name that could not be parsed is under uncheckedNames.
 	 *
 	 * @param array<int, array<int, array<string, mixed>>> $areas Element lists of the rendered page (header, page, footer) in render order.
@@ -1363,6 +1363,15 @@ final class Quality implements Module {
 
 				if ( null === $inline ) {
 					$unchecked[] = $text;
+					$decoded     = html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+					// An unchecked inline id may come before a duplicate whose name we can confirm.
+					foreach ( array_keys( array_diff_key( $referenced, $labels ) ) as $ref ) {
+						$ref = (string) $ref;
+						if ( str_contains( $decoded, $ref ) && $this->unparsed_holds( $text, $ref, 'id' ) ) {
+							$labels[ $ref ] = null;
+						}
+					}
 				} else {
 					$labels += $limited ? array_map( static fn( bool $inline_name ): ?bool => $inline_name ? null : false, $inline ) : $inline;
 				}

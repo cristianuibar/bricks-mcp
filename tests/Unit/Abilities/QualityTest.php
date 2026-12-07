@@ -967,6 +967,55 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * Without DOM, a named footer duplicate cleared the warning for an empty inline page target (#825).
+	 *
+	 * @return void
+	 */
+	public function test_aria_labelledby_to_unchecked_page_html_keeps_its_place_before_the_footer(): void {
+		$icon     = fn( string $id, string $ref ): array => $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [ 'url' => '/contul-meu/', 'ariaLabel' => 'My account' ],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+		$elements = [
+			51 => [ $this->element( 'hdr001', 'heading', [ '_cssId' => 'site-title', 'text' => 'Acme' ] ) ],
+			7  => [
+				$this->element( 'txt001', 'text', [ 'text' => '<span id="account&#45;caption"></span><span id="site-title"></span><span id="contact-caption-old"></span>' ] ),
+				$icon( 'icon01', 'account-caption' ),
+				$icon( 'icon02', 'site-title' ),
+				$icon( 'icon03', 'contact-caption' ),
+			],
+			52 => [
+				$this->element( 'ftr001', 'heading', [ '_cssId' => 'account-caption', 'text' => 'My account' ] ),
+				$this->element( 'ftr002', 'heading', [ '_cssId' => 'contact-caption', 'text' => 'Contact' ] ),
+			],
+		];
+		wp_register_ability( 'bricks/get-page-elements', [ 'execute_callback' => static fn( array $input ): array => [ 'elements' => $elements[ $input['postId'] ] ] ] );
+		foreach ( ( new Builder( BuilderDatabase::class ) )->abilities() as $name => $args ) {
+			wp_register_ability( $name, $args );
+		}
+
+		$saved                         = [ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ];
+		BuilderDatabase::$resolved     = [ 'header' => 51, 'footer' => 52 ];
+		BuilderDatabase::$template_ids = [];
+		BuilderDatabase::$matches      = [];
+		$GLOBALS['_bricks_mcp_test_dom_missing'] = true;
+
+		try {
+			$report = $this->diagnose();
+		} finally {
+			unset( $GLOBALS['_bricks_mcp_test_dom_missing'] );
+			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ] = $saved;
+		}
+
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01' ] ], $this->ids_by_type( $report ) );
+		$this->assertStringContainsString( 'cannot confirm the link has a name', $report['issues'][0]['message'] );
+	}
+
+	/**
 	 * A public icon whose aria-labelledby points to a header heading Bricks renders only for logged-in visitors was reported
 	 * named, although logged-out visitors hear the link without one (#823).
 	 *
