@@ -1392,6 +1392,12 @@ final class Quality implements Module {
 
 				if ( null === $inline ) {
 					$unchecked[] = $text;
+
+					foreach ( array_diff_key( $referenced, $labels ) as $ref => $index ) {
+						if ( $this->unparsed_holds( $text, (string) $ref, 'id' ) ) {
+							$labels[ $ref ] = null;
+						}
+					}
 				} else {
 					$labels += $limited ? array_map( static fn( bool $inline_name ): ?bool => $inline_name ? null : false, $inline ) : $inline;
 				}
