@@ -933,6 +933,8 @@ final class QualityTest extends TestCase {
 				$icon( 'icon02', 'footer-caption', [ 'ariaLabel' => 'My account' ] ),
 				$icon( 'icon03', 'missing-caption' ),
 				$icon( 'icon04', 'caption' ),
+				$icon( 'icon05', 'inline-caption' ),
+				$this->element( 'rtx001', 'text', [ 'text' => str_repeat( '<div>', 300 ) . '<span id="inline-caption"></span><span id="site-title"></span>' ] ),
 				$this->element(
 					'btn001',
 					'button',
@@ -943,6 +945,7 @@ final class QualityTest extends TestCase {
 				),
 			],
 			52 => [
+				$this->element( 'ftr004', 'heading', [ '_cssId' => 'inline-caption', 'text' => 'Account' ] ),
 				$this->element( 'ftr003', 'heading', [ '_cssId' => 'caption', 'text' => 'Account' ] ),
 				$this->element( 'ftr001', 'text-basic', [ '_cssId' => 'footer-caption', 'text' => '' ] ),
 				$this->element( 'ftr002', 'div', [ '_cssId' => 'contact' ] ),
@@ -977,8 +980,8 @@ final class QualityTest extends TestCase {
 			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ] = $saved;
 		}
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02', 'icon03', 'icon04' ] ], $this->ids_by_type( $report ) );
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon03', 'icon04' ] ], $this->ids_by_type( $unreadable ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02', 'icon03', 'icon04', 'icon05' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon03', 'icon04', 'icon05' ] ], $this->ids_by_type( $unreadable ) );
 	}
 
 	/**
