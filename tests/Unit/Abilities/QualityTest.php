@@ -924,11 +924,15 @@ final class QualityTest extends TestCase {
 			]
 		);
 		$elements = [
-			51 => [ $this->element( 'hdr001', 'heading', [ '_cssId' => 'site-title', 'text' => 'Acme' ] ) ],
+			51 => [
+				$this->element( 'hdr001', 'heading', [ '_cssId' => 'site-title', 'text' => 'Acme' ] ),
+				$this->element( 'hdr002', 'text-basic', [ '_cssId' => 'caption', 'text' => '' ] ),
+			],
 			7  => [
 				$icon( 'icon01', 'site-title' ),
 				$icon( 'icon02', 'footer-caption', [ 'ariaLabel' => 'My account' ] ),
 				$icon( 'icon03', 'missing-caption' ),
+				$icon( 'icon04', 'caption' ),
 				$this->element(
 					'btn001',
 					'button',
@@ -939,6 +943,7 @@ final class QualityTest extends TestCase {
 				),
 			],
 			52 => [
+				$this->element( 'ftr003', 'heading', [ '_cssId' => 'caption', 'text' => 'Account' ] ),
 				$this->element( 'ftr001', 'text-basic', [ '_cssId' => 'footer-caption', 'text' => '' ] ),
 				$this->element( 'ftr002', 'div', [ '_cssId' => 'contact' ] ),
 			],
@@ -959,11 +964,21 @@ final class QualityTest extends TestCase {
 
 		try {
 			$report = $this->diagnose();
+
+			wp_register_ability(
+				'bricks/get-page-elements',
+				[
+					'permission_callback' => static fn( array $input ): bool => 51 !== $input['postId'],
+					'execute_callback'    => static fn( array $input ): array => [ 'elements' => $elements[ $input['postId'] ] ],
+				]
+			);
+			$unreadable = $this->diagnose();
 		} finally {
 			[ BuilderDatabase::$resolved, BuilderDatabase::$template_ids, BuilderDatabase::$matches ] = $saved;
 		}
 
-		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02', 'icon03' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon02', 'icon03', 'icon04' ] ], $this->ids_by_type( $report ) );
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'icon01', 'icon02', 'icon03', 'icon04' ] ], $this->ids_by_type( $unreadable ) );
 	}
 
 	/**
