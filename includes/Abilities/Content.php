@@ -1656,7 +1656,7 @@ final class Content implements Module {
 			'status'         => $stored,
 		];
 
-		if ( $reset ) {
+		if ( $reset && '' === get_page_template_slug( $post_id ) ) {
 			$result['pageTemplateReset'] = $template;
 		}
 

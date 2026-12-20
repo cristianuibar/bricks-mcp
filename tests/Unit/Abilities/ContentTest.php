@@ -1788,7 +1788,8 @@ final class ContentTest extends TestCase {
 		);
 
 		$this->assertIsArray( $result );
-		$this->assertSame( 'page-default.php', $result['pageTemplateReset'] );
+		$this->assertSame( 'publish', $result['status'] );
+		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
 		$this->assertSame( [ 'landing.php' ], $seen );
 		$this->assertSame( 'landing.php', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
 	}
