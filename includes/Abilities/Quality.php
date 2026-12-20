@@ -347,7 +347,7 @@ final class Quality implements Module {
 	 *
 	 * @param int                              $post_id  Post ID.
 	 * @param array<int, array<string, mixed>> $elements Elements of the page.
-	 * @return array{header?: array<int, array<int, array<string, mixed>>>, footer?: array<int, array<int, array<string, mixed>>>}
+	 * @return array{header?: array<int, array<int, array<string, mixed>>|null>, footer?: array<int, array<int, array<string, mixed>>|null>}
 	 */
 	private function template_areas( int $post_id, array $elements ): array {
 		if ( 'bricks_template' === get_post_type( $post_id ) || ! $this->looks_up_ids( $elements ) ) {
@@ -368,6 +368,8 @@ final class Quality implements Module {
 
 				if ( is_array( $read ) && is_array( $read['elements'] ?? null ) ) {
 					$areas[ $slot ][] = array_values( array_filter( $read['elements'], 'is_array' ) );
+				} else {
+					$areas[ $slot ][] = null;
 				}
 			}
 		}
@@ -732,9 +734,9 @@ final class Quality implements Module {
 	/**
 	 * Run every element check.
 	 *
-	 * @param array<int, array<string, mixed>> $elements  Elements of the page.
-	 * @param array<string, mixed>             $context   Reference data.
-	 * @param array<string, array<int, array>> $templates Header and footer elements rendered around the page, from template_areas().
+	 * @param array<int, array<string, mixed>>      $elements  Elements of the page.
+	 * @param array<string, mixed>                  $context   Reference data.
+	 * @param array<string, array<int, array|null>> $templates Header and footer elements rendered around the page, from template_areas().
 	 * @return array<int, array<string, mixed>>
 	 */
 	private function lint_elements( array $elements, array $context, array $templates ): array {
@@ -1107,7 +1109,7 @@ final class Quality implements Module {
 
 		if ( [] !== $targets ) {
 			$message = in_array( null, $targets, true )
-				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), or to an element Bricks renders only when its conditions match, so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
+				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), to an id that may appear first in an unreadable template, or to an element Bricks renders only when its conditions match, so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
 				: 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.';
 
 			// An image keeps its link settings in url, see link_of().
@@ -1343,14 +1345,14 @@ final class Quality implements Module {
 	 * Text HTML that could not be parsed is kept whole under unchecked, so an id in it is found without guessing where its attributes end.
 	 * The names of <a> elements in text HTML are kept apart under names, as a fragment scrolls to them but aria-labelledby does not; text HTML with a name that could not be parsed is under uncheckedNames.
 	 *
-	 * @param array<int, array<int, array<string, mixed>>> $areas Element lists of the rendered page (header, page, footer) in render order.
+	 * @param array<int, array<int, array<string, mixed>>|null> $areas Element lists of the rendered page (header, page, footer) in render order.
 	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>, names: array<string, bool>, uncheckedNames: array<int, string>}
 	 */
 	private function label_ids( array $areas ): array {
 		$referenced = [];
 
 		foreach ( $areas as $elements ) {
-			foreach ( $elements as $element ) {
+			foreach ( $elements ?? [] as $element ) {
 				$referenced += array_flip( $this->labelledby_refs( $this->settings_of( $element ) ) );
 			}
 		}
@@ -1360,7 +1362,14 @@ final class Quality implements Module {
 		$names     = [];
 		$unnamed   = [];
 
+		$unreadable_before = false;
+
 		foreach ( $areas as $elements ) {
+			if ( null === $elements ) {
+				$unreadable_before = true;
+				continue;
+			}
+
 			// Element ids are unique only within one template, so children resolve within their own area.
 			$by_id = [];
 			$named = [];
@@ -1378,8 +1387,7 @@ final class Quality implements Module {
 				$checked = [] !== array_intersect_key( $anchors, $referenced );
 				$name    = $checked ? $this->renders_name( $element, $by_id, $named ) : null;
 				$inline  = $this->inline_label_ids( $text );
-				// An element shown only when its conditions match is missing for other visitors, so its name is not confirmed.
-				$limited = $this->conditional( $element, $by_id );
+				$limited = $unreadable_before || $this->conditional( $element, $by_id );
 				$labels += array_fill_keys( array_keys( $anchors ), $limited && true === $name ? null : $name );
 
 				if ( null === $inline ) {
