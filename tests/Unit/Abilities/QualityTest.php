@@ -1059,6 +1059,57 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * Only the nested elements use integer parent IDs, so each check of one counts a step up their tree (#945).
+	 *
+	 * @dataProvider unreferenced_trees
+	 * @param int  $depth      Number of nested elements.
+	 * @param bool $with_label Whether a link references a separate caption.
+	 * @return void
+	 */
+	public function test_unreferenced_elements_skip_parent_checks( int $depth, bool $with_label ): void {
+		$elements = [];
+		for ( $i = 1; $i <= $depth; ++$i ) {
+			$element             = $this->element( (string) $i, 'div', [] );
+			$element['parent']   = $i - 1;
+			$element['children'] = $i < $depth ? [ (string) ( $i + 1 ) ] : [];
+			$elements[]          = $element;
+		}
+
+		if ( $with_label ) {
+			$elements[0]['settings']['text'] = '<span id="other">Other</span>';
+			$elements[]                      = [ 'parent' => '0' ] + $this->element( 'title', 'heading', [ 'text' => 'Account' ] );
+			$elements[]                      = [ 'parent' => '0' ] + $this->element(
+				'icon',
+				'icon',
+				[
+					'link'        => [ 'url' => '/account/' ],
+					'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-title' ] ],
+				]
+			);
+		}
+
+		$this->fake_elements( $elements );
+		$GLOBALS['_bricks_mcp_parent_checks'] = 0;
+		try {
+			$report = $this->diagnose();
+			$this->assertSame( 0, $GLOBALS['_bricks_mcp_parent_checks'] );
+			$this->assertSame( [], $report['issues'] );
+		} finally {
+			unset( $GLOBALS['_bricks_mcp_parent_checks'] );
+		}
+	}
+
+	/**
+	 * @return array<string, array{int, bool}>
+	 */
+	public static function unreferenced_trees(): array {
+		return [
+			'no label references' => [ 2000, false ],
+			'unrelated label'     => [ 3, true ],
+		];
+	}
+
+	/**
 	 * A public icon whose aria-labelledby points to a header heading Bricks renders only for logged-in visitors was reported
 	 * named, although logged-out visitors hear the link without one (#823).
 	 *
@@ -2118,4 +2169,20 @@ final class QualityTest extends TestCase {
 
 		$this->assertInstanceOf( \WP_Error::class, $result );
 	}
+}
+
+namespace BricksMCP\Abilities;
+
+/**
+ * Count integer parent lookups during diagnosis without a timing threshold.
+ *
+ * @param mixed $value Value being checked.
+ * @return bool
+ */
+function is_scalar( mixed $value ): bool {
+	if ( is_int( $value ) && isset( $GLOBALS['_bricks_mcp_parent_checks'] ) ) {
+		++$GLOBALS['_bricks_mcp_parent_checks'];
+	}
+
+	return \is_scalar( $value );
 }
