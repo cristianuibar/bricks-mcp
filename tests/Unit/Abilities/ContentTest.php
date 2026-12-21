@@ -1579,9 +1579,15 @@ final class ContentTest extends TestCase {
 			$GLOBALS['wpdb'] = $previous;
 		}
 
-		$this->assertIsArray( $result );
-		$this->assertSame( 'publish', $result['status'] );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		if ( 'landing.php' === $selected ) {
+			$this->assertIsArray( $result );
+			$this->assertSame( 'publish', $result['status'] );
+			$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		} else {
+			$this->assertInstanceOf( \WP_Error::class, $result );
+			$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+			$this->assertSame( $selected, $result->get_error_data()['pageTemplate'] );
+		}
 		$this->assertSame( $selected, get_post_meta( self::POST_ID, '_wp_page_template', true ) );
 	}
 
@@ -1829,6 +1835,85 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * @return void
+	 */
+	public function test_status_change_reports_a_reset_handled_by_an_add_filter(): void {
+		$this->register_retired_page_template_default();
+		add_filter(
+			'add_post_metadata',
+			static function ( $check, $post_id, $key, $value ) {
+				if ( '_wp_page_template' !== $key ) {
+					return $check;
+				}
+				$GLOBALS['_bricks_mcp_test_post_meta'][ $post_id ][ $key ] = $value;
+				return 42;
+			},
+			10,
+			4
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		$this->assertSame( 'default', get_post_meta( self::POST_ID, '_wp_page_template', true ) );
+		$this->assertArrayHasKey( 'pageTemplateReset', $result );
+		$this->assertSame( 'retired.php', $result['pageTemplateReset'] );
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function templates_after_reset(): array {
+		return [
+			'offered' => [ 'landing.php' ],
+			'missing' => [ 'missing.php' ],
+		];
+	}
+
+	/**
+	 * @param string $selected Template chosen by a metadata handler.
+	 * @return void
+	 */
+	#[DataProvider( 'templates_after_reset' )]
+	public function test_status_change_reports_the_status_and_template_after_reset_hooks( string $selected ): void {
+		$GLOBALS['_bricks_mcp_test_page_templates']['page'] = [ 'landing.php' => 'Landing' ];
+		$GLOBALS['_bricks_mcp_test_run_filters']            = true;
+		$GLOBALS['_bricks_mcp_test_post_cache']             = [];
+		update_post_meta( self::POST_ID, '_wp_page_template', 'retired.php' );
+		add_action(
+			'updated_post_meta',
+			static function () use ( $selected ): void {
+				$GLOBALS['_bricks_mcp_test_posts'][ self::POST_ID ]->post_status             = 'pending';
+				$GLOBALS['_bricks_mcp_test_post_meta'][ self::POST_ID ]['_wp_page_template'] = $selected;
+			}
+		);
+
+		$result = $this->call(
+			'bricks-mcp/set-post-status',
+			[
+				'postId' => self::POST_ID,
+				'status' => 'publish',
+			]
+		);
+
+		if ( 'landing.php' === $selected ) {
+			$this->assertIsArray( $result );
+			$this->assertSame( 'pending', $result['status'] );
+			$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		} else {
+			$this->assertInstanceOf( \WP_Error::class, $result );
+			$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+			$this->assertSame( 'pending', $result->get_error_data()['postStatus'] );
+			$this->assertSame( $selected, $result->get_error_data()['pageTemplate'] );
+		}
+	}
+
+	/**
 	 * A template row another request saves before the reset adds one is kept, and no second row is added beside it.
 	 *
 	 * @return void
@@ -2051,6 +2136,16 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function post_read_stages(): array {
+		return [
+			'after save'  => [ 'save_post' ],
+			'after reset' => [ 'updated_post_meta' ],
+		];
+	}
+
+	/**
 	 * A post permanently deleted by another request before the update is reported as gone, with no stored status claimed.
 	 *
 	 * @return void
@@ -2075,15 +2170,18 @@ final class ContentTest extends TestCase {
 	 * A post permanently deleted by another request after the update saved it is reported as gone, not as the status this
 	 * request's post cache still holds.
 	 *
+	 * @param string $hook When the post becomes unavailable.
 	 * @return void
 	 */
-	public function test_post_deleted_after_the_update_is_reported_as_not_found(): void {
+	#[DataProvider( 'post_read_stages' )]
+	public function test_post_deleted_after_the_update_is_reported_as_not_found( string $hook ): void {
+		update_post_meta( self::POST_ID, '_wp_page_template', 'retired.php' );
 		$GLOBALS['_bricks_mcp_test_post_cache']  = [];
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		add_action(
-			'save_post',
-			static function ( $post_id ): void {
-				unset( $GLOBALS['_bricks_mcp_test_posts'][ $post_id ] );
+			$hook,
+			static function (): void {
+				unset( $GLOBALS['_bricks_mcp_test_posts'][ self::POST_ID ] );
 			}
 		);
 
@@ -2103,9 +2201,12 @@ final class ContentTest extends TestCase {
 	/**
 	 * A post read that fails after the update saved it is reported as an unknown status, not as a deleted post.
 	 *
+	 * @param string $hook When the post becomes unavailable.
 	 * @return void
 	 */
-	public function test_failed_read_after_the_update_is_not_reported_as_deleted(): void {
+	#[DataProvider( 'post_read_stages' )]
+	public function test_failed_read_after_the_update_is_not_reported_as_deleted( string $hook ): void {
+		update_post_meta( self::POST_ID, '_wp_page_template', 'retired.php' );
 		$previous = $GLOBALS['wpdb'];
 		$timeouts = new class() extends \wpdb {
 			/** @var bool */
@@ -2124,7 +2225,7 @@ final class ContentTest extends TestCase {
 		$GLOBALS['_bricks_mcp_test_post_cache']  = [];
 		$GLOBALS['_bricks_mcp_test_run_filters'] = true;
 		add_action(
-			'save_post',
+			$hook,
 			static function () use ( $timeouts ): void {
 				$timeouts->failing = true;
 			}

@@ -1515,20 +1515,9 @@ final class Content implements Module {
 
 		$updated = wp_update_post( $update, true );
 
-		// Another request may delete the post permanently meanwhile, which leaves no stored status to report.
-		// wp_update_post() caches the post again for its hooks, so drop that copy to read the row as it is now.
-		clean_post_cache( $post_id );
-		$current = get_post( $post_id );
-
-		if ( null === $current ) {
-			global $wpdb;
-
-			// get_post() returns null for a failed query too, which leaves the post and its status unknown, not deleted.
-			if ( '' !== $wpdb->last_error ) {
-				return new \WP_Error( 'bricks_mcp_post_unreadable', __( 'The post could not be read back after its status was changed, so whether WordPress saved the new status is unknown. Re-read the post before retrying.', 'bricks-mcp' ), [ 'status' => 500 ] );
-			}
-
-			return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
+		$current = $this->read_saved_post( $post_id );
+		if ( is_wp_error( $current ) ) {
+			return $current;
 		}
 
 		$stored = $current->post_status;
@@ -1550,12 +1539,13 @@ final class Content implements Module {
 
 		// A theme may offer a template only for some statuses, so look it up for the saved post and reset one it lacks to default, as the editor does.
 		// Only the template read before the save is reset: another request that saved one meanwhile checked it for its own user.
-		$template = (string) get_page_template_slug( $current );
-		$invalid  = ! $revision && '' !== $template && $original === $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
-		$reset    = false;
+		$template    = (string) get_page_template_slug( $current );
+		$was_invalid = ! $revision && '' !== $template && $original === $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
 
-		if ( $invalid ) {
+		if ( $was_invalid ) {
 			global $wpdb;
+
+			$changed = false;
 
 			// Like update_metadata(), sanitize the value for the post type, then let an update_post_metadata filter stop the write.
 			$default = sanitize_meta( '_wp_page_template', 'default', 'post', get_object_subtype( 'post', $post_id ) );
@@ -1585,10 +1575,10 @@ final class Content implements Module {
 						$stored
 					)
 				);
-				$reset = $written > 0;
+				$changed = $written > 0;
 				wp_cache_delete( $post_id, 'post_meta' );
 
-				foreach ( $reset ? $meta_ids : [] as $meta_id ) {
+				foreach ( $changed ? $meta_ids : [] as $meta_id ) {
 					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as update_metadata() does.
 					do_action( 'updated_post_meta', (int) $meta_id, $post_id, '_wp_page_template', $default );
 					// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as update_metadata() does.
@@ -1614,30 +1604,31 @@ final class Content implements Module {
 							'_wp_page_template'
 						)
 					);
-					$reset = $added > 0;
+					$changed = $added > 0;
 					wp_cache_delete( $post_id, 'post_meta' );
 
-					if ( $reset ) {
+					if ( $changed ) {
 						// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress core's action, run as add_metadata() does.
 						do_action( 'added_post_meta', (int) $wpdb->insert_id, $post_id, '_wp_page_template', $default );
 					}
 				}
 			}
 
-			if ( $reset ) {
+			if ( $changed ) {
 				wp_cache_set_posts_last_changed();
 			}
+
+			// A filter can handle the reset itself, and metadata hooks can change both the template and the status.
+			$current = $this->read_saved_post( $post_id );
+			if ( is_wp_error( $current ) ) {
+				return $current;
+			}
+
+			$stored   = $current->post_status;
+			$template = (string) get_page_template_slug( $current );
 		}
 
-		// The meta write can fail, or miss a status saved meanwhile, so check the post as now stored before reporting a failed reset.
-		if ( $invalid && ! $reset ) {
-			clean_post_cache( $post_id );
-			$current = get_post( $post_id );
-			$stored  = $current ? $current->post_status : $stored;
-			$invalid = $current && get_page_template_slug( $current ) === $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] );
-		}
-
-		if ( $invalid && ! $reset ) {
+		if ( $was_invalid && '' !== $template && ! isset( wp_get_theme()->get_page_templates( $current )[ $template ] ) ) {
 			return new \WP_Error(
 				'bricks_mcp_page_template_reset_failed',
 				/* translators: 1: stored post status, 2: page template file, quoted */
@@ -1656,11 +1647,35 @@ final class Content implements Module {
 			'status'         => $stored,
 		];
 
-		if ( $reset && '' === get_page_template_slug( $post_id ) ) {
-			$result['pageTemplateReset'] = $template;
+		if ( $was_invalid && '' === $template ) {
+			$result['pageTemplateReset'] = $original;
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Read the post after a status save or template reset, bypassing the cached copy.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return \WP_Post|\WP_Error
+	 */
+	private function read_saved_post( int $post_id ): \WP_Post|\WP_Error {
+		clean_post_cache( $post_id );
+		$current = get_post( $post_id );
+
+		if ( null === $current ) {
+			global $wpdb;
+
+			// get_post() returns null for a failed query too, which leaves the post and its status unknown, not deleted.
+			if ( '' !== $wpdb->last_error ) {
+				return new \WP_Error( 'bricks_mcp_post_unreadable', __( 'The post could not be read back after its status was changed, so whether WordPress saved the new status is unknown. Re-read the post before retrying.', 'bricks-mcp' ), [ 'status' => 500 ] );
+			}
+
+			return new \WP_Error( 'bricks_mcp_post_not_found', __( 'The post was permanently deleted while its status was being changed.', 'bricks-mcp' ), [ 'status' => 404 ] );
+		}
+
+		return $current;
 	}
 
 	/**

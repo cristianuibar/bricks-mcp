@@ -94,6 +94,26 @@ final class PageTemplateResetTest extends TestCase {
 	}
 
 	/**
+	 * @return void
+	 */
+	public function test_publishing_reports_a_missing_template_forced_by_a_read_filter(): void {
+		$this->add_filter(
+			'get_post_metadata',
+			function ( $value, $post_id, $key ) {
+				return $this->page_id === $post_id && '_wp_page_template' === $key ? 'hero.php' : $value;
+			},
+			3
+		);
+
+		$result = $this->publish();
+
+		$this->assertSame( 'default', $this->stored_template() );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+		$this->assertSame( 'hero.php', $result->get_error_data()['pageTemplate'] );
+	}
+
+	/**
 	 * @return array<string, array{string}>
 	 */
 	public static function templates_selected_during_the_reset(): array {
@@ -134,9 +154,15 @@ final class PageTemplateResetTest extends TestCase {
 
 		$result = $this->publish();
 
-		$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_message() : '' );
-		$this->assertSame( 'publish', $result['status'] );
-		$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		if ( 'landing.php' === $selected ) {
+			$this->assertIsArray( $result, is_wp_error( $result ) ? $result->get_error_message() : '' );
+			$this->assertSame( 'publish', $result['status'] );
+			$this->assertArrayNotHasKey( 'pageTemplateReset', $result );
+		} else {
+			$this->assertInstanceOf( \WP_Error::class, $result );
+			$this->assertSame( 'bricks_mcp_page_template_reset_failed', $result->get_error_code() );
+			$this->assertSame( $selected, $result->get_error_data()['pageTemplate'] );
+		}
 		$this->assertSame( $selected, $this->stored_template() );
 		$this->assertSame( $selected, get_post_meta( $this->page_id, '_wp_page_template', true ) );
 	}
