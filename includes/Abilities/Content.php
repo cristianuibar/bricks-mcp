@@ -584,7 +584,7 @@ final class Content implements Module {
 			'unsupported' => $unsupported,
 			'before'      => $before,
 			'after'       => $this->read_seo_fields( $post_id, $source ),
-			'warnings'    => $this->update_seo_warnings( $post_id ),
+			'warnings'    => array() === $writable ? $this->seo_output_warnings( $post_id ) : $this->update_seo_warnings( $post_id ),
 		];
 	}
 

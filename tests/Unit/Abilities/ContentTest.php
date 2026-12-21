@@ -1117,9 +1117,6 @@ final class ContentTest extends TestCase {
 	}
 
 	/**
-	 * An active edit lock, the same user's too, adds a post_open_in_editor warning to update-seo; the fields are still written,
-	 * also when nothing is left to write. No lock, an expired one or a malformed one adds nothing and fails nothing.
-	 *
 	 * @param \Closure(int): mixed $lock   Builds the `_edit_lock` value, or null for none.
 	 * @param bool                 $warns  Whether the warning is expected.
 	 * @param int                  $window Lock window the wp_check_post_lock_window filter returns, 0 for the default.
@@ -1160,10 +1157,10 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'Roofing in Cluj', $written['after']['ogTitle'] );
 		$this->assertIsArray( $nothing );
 		$this->assertSame( [], $nothing['updated'] );
+		$this->assertSame( [], $nothing['warnings'] );
 
 		if ( ! $warns ) {
 			$this->assertSame( [], $written['warnings'] );
-			$this->assertSame( [], $nothing['warnings'] );
 			return;
 		}
 
@@ -1172,7 +1169,6 @@ final class ContentTest extends TestCase {
 		$this->assertSame( 'warning', $written['warnings'][0]['severity'] );
 		$this->assertStringContainsString( 'without reloading', $written['warnings'][0]['message'] );
 		$this->assertStringContainsString( 'Reload the editor', $written['warnings'][0]['fix'] );
-		$this->assertSame( $written['warnings'], $nothing['warnings'] );
 	}
 
 	/**
