@@ -1387,7 +1387,10 @@ final class Quality implements Module {
 				$checked = [] !== array_intersect_key( $anchors, $referenced );
 				$name    = $checked ? $this->renders_name( $element, $by_id, $named ) : null;
 				$inline  = $this->inline_label_ids( $text );
-				$limited = $unreadable_before || $this->conditional( $element, $by_id );
+
+				// A label can also point directly into the element's text HTML.
+				$target  = $checked || ( $inline && [] !== array_intersect_key( $inline, $referenced ) );
+				$limited = $unreadable_before || ( $target && $this->conditional( $element, $by_id ) );
 				$labels += array_fill_keys( array_keys( $anchors ), $limited && true === $name ? null : $name );
 
 				if ( null === $inline ) {
