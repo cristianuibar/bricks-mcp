@@ -58,21 +58,33 @@ final class UpdateSeoEditLockTest extends TestCase {
 			$this->markTestSkipped( 'Needs WordPress and the Abilities API (wp-env).' );
 		}
 
-		$this->user_id = (int) wp_insert_user(
+		$user_id = wp_insert_user(
 			[
 				'user_login' => 'bricks-mcp-seo-lock-' . wp_generate_password( 8, false ),
 				'user_pass'  => wp_generate_password(),
 				'role'       => 'editor',
 			]
 		);
+		if ( is_wp_error( $user_id ) ) {
+			$this->fail( $user_id->get_error_message() );
+		}
+		$this->assertGreaterThan( 0, $user_id );
+		$this->user_id = $user_id;
 		wp_set_current_user( $this->user_id );
-		$this->page_id = (int) wp_insert_post(
+
+		$page_id = wp_insert_post(
 			[
 				'post_type'   => 'page',
 				'post_title'  => 'SEO lock target',
 				'post_status' => 'draft',
-			]
+			],
+			true
 		);
+		if ( is_wp_error( $page_id ) ) {
+			$this->fail( $page_id->get_error_message() );
+		}
+		$this->assertGreaterThan( 0, $page_id );
+		$this->page_id = $page_id;
 
 		if ( ! wp_has_ability( self::SET_PAGE_SETTINGS ) ) {
 			\WP_Abilities_Registry::get_instance()->register(
