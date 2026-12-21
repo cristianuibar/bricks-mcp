@@ -33,7 +33,13 @@ final class PageTemplateResetTest extends TestCase {
 	 */
 	protected function setUp(): void {
 		if ( ! function_exists( 'wp_get_ability' ) || ! wp_get_ability( 'bricks-mcp/set-post-status' ) ) {
-			$this->markTestSkipped( 'Needs the Abilities API with the bricks-mcp abilities (wp-env).' );
+			$required = getenv( 'BRICKS_MCP_REQUIRE_MCP_ADAPTER' );
+
+			if ( is_string( $required ) && '' !== $required && '0' !== $required ) {
+				$this->fail( 'The bricks-mcp/set-post-status ability must be registered for the CI integration run.' );
+			}
+
+			$this->markTestSkipped( 'Needs the Abilities API with bricks-mcp/set-post-status registered (wp-env).' );
 		}
 
 		$this->user_id = (int) wp_insert_user(
