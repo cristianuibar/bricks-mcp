@@ -772,6 +772,31 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A media link with a self-referencing label needs an image alt, not a URL label (#893).
+	 *
+	 * @return void
+	 */
+	public function test_media_image_labelledby_repair_clears_the_warning(): void {
+		$settings = [
+			'link'        => 'media',
+			'altText'     => '',
+			'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => 'brxe-img001' ] ],
+		];
+		$this->fake_elements( [ $this->element( 'img001', 'image', $settings ) ] );
+
+		$report = $this->diagnose();
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'img001' ] ], $this->ids_by_type( $report ) );
+		$fix = $report['issues'][0]['fix'];
+		$this->assertStringContainsString( 'remove the aria-labelledby entry from _attributes and set altText', $fix );
+		$this->assertStringNotContainsString( 'url.ariaLabel', $fix );
+
+		$settings['_attributes'] = [];
+		$settings['altText']     = 'View the full map';
+		$this->fake_elements( [ $this->element( 'img001', 'image', $settings ) ] );
+		$this->assertSame( [], $this->ids_by_type( $this->diagnose() ) );
+	}
+
+	/**
 	 * A stale url.ariaLabel of an image that links to its media file, which Bricks renders only for link "url", named the image and links pointing to it (#768).
 	 *
 	 * @return void

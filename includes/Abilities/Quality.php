@@ -1116,8 +1116,12 @@ final class Quality implements Module {
 				? 'Element %1$s (%2$s) is a link whose aria-labelledby points to an image alt from dynamic data or text HTML that could not be checked (the PHP DOM extension is missing or the HTML does not parse completely), to an id that may appear first in an unreadable template, or to an element Bricks renders only when its conditions match, so diagnose-page cannot confirm the link has a name. aria-labelledby overrides the text, aria-label and image alt of the link.'
 				: 'Element %1$s (%2$s) is a link whose aria-labelledby points only to elements without text. aria-labelledby overrides the text, aria-label and image alt of the link, so screen readers announce it without a name.';
 
-			// An image keeps its link settings in url, see link_of().
-			$setting = 'image' === $name ? 'url' : 'link';
+			if ( 'image' === $name && 'url' !== $settings['link'] ) {
+				$fix = sprintf( 'Call bricks/update-element for %s, remove the aria-labelledby entry from _attributes and set altText to describe the link destination. Send the complete remaining _attributes.', $id );
+			} else {
+				$setting = 'image' === $name ? 'url' : 'link';
+				$fix     = sprintf( 'Give the element that aria-labelledby points to visible text, or call bricks/update-element for %1$s, remove the aria-labelledby entry from _attributes and set %2$s.ariaLabel to the link destination, for example "My account". Send the complete current _attributes and %2$s.', $id, $setting );
+			}
 
 			return [
 				$this->issue(
@@ -1125,7 +1129,7 @@ final class Quality implements Module {
 					'warning',
 					'link_without_accessible_name',
 					sprintf( $message, $id, $name ),
-					sprintf( 'Give the element that aria-labelledby points to visible text, or call bricks/update-element for %1$s, remove the aria-labelledby entry from _attributes and set %2$s.ariaLabel to the link destination, for example "My account". Send the complete current _attributes and %2$s.', $id, $setting )
+					$fix
 				),
 			];
 		}
