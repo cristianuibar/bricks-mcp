@@ -1109,6 +1109,36 @@ final class QualityTest extends TestCase {
 		];
 	}
 
+	public function test_aria_labelledby_requires_only_conditions_shared_with_each_link(): void {
+		$conditions = [ '_conditions' => [ [ [ 'key' => 'user_logged_in', 'compare' => '==', 'value' => '1' ] ] ] ];
+		$icon       = fn( string $id, string $parent, string $ref ): array => [ 'parent' => $parent ] + $this->element(
+			$id,
+			'icon',
+			[
+				'link'        => [ 'url' => '/account/' ],
+				'_attributes' => [ [ 'name' => 'aria-labelledby', 'value' => $ref ] ],
+			]
+		);
+
+		$this->fake_elements(
+			[
+				[ 'children' => [ 'title', 'extra', 'shared', 'own' ] ] + $this->element( 'members', 'div', $conditions ),
+				[ 'parent' => 'members' ] + $this->element( 'title', 'heading', [ 'text' => 'Account' ] ),
+				[ 'parent' => 'members' ] + $this->element( 'extra', 'heading', [ 'text' => 'Profile' ] + $conditions ),
+				$icon( 'shared', 'members', 'brxe-title' ),
+				$icon( 'own', 'members', 'brxe-extra' ),
+				[ 'children' => [ 'other' ] ] + $this->element( 'separate', 'div', $conditions ),
+				$icon( 'other', 'separate', 'brxe-title' ),
+			]
+		);
+
+		$report = $this->diagnose();
+		$this->assertSame( [ 'link_without_accessible_name' => [ 'own', 'other' ] ], $this->ids_by_type( $report ) );
+		foreach ( $report['issues'] as $issue ) {
+			$this->assertStringContainsString( 'cannot confirm the link has a name', $issue['message'] );
+		}
+	}
+
 	/**
 	 * A public icon whose aria-labelledby points to a header heading Bricks renders only for logged-in visitors was reported
 	 * named, although logged-out visitors hear the link without one (#823).
