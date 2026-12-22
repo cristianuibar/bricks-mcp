@@ -746,7 +746,8 @@ final class Quality implements Module {
 		$this->prime_image_alts( $elements );
 
 		// The header renders before the page and the footer after it, so a label id resolves in that order.
-		$labels = $this->label_ids( [ ...$templates['header'] ?? [], $elements, ...$templates['footer'] ?? [] ] );
+		$header = $templates['header'] ?? [];
+		$labels = $this->label_ids( [ ...$header, $elements, ...$templates['footer'] ?? [] ], count( $header ) );
 
 		foreach ( $elements as $element ) {
 			$id       = $this->printable_id( $element['id'] ?? null );
@@ -1101,11 +1102,14 @@ final class Quality implements Module {
 	private function lint_link_name( string $id, string $name, array $settings, array $labels ): array {
 		$link = $this->link_of( $name, $settings );
 
-		if ( null === $link || $this->has_link_name( $settings, $link, $labels ) ) {
+		if ( null === $link ) {
 			return [];
 		}
 
-		$targets = $this->labelledby_targets( $settings, $labels );
+		$targets = $this->labelledby_targets( $id, $settings, $labels );
+		if ( $this->has_link_name( $settings, $link, $targets ) ) {
+			return [];
+		}
 
 		if ( [] !== $targets ) {
 			$message = in_array( null, $targets, true )
@@ -1346,9 +1350,10 @@ final class Quality implements Module {
 	 * The names of <a> elements in text HTML are kept apart under names, as a fragment scrolls to them but aria-labelledby does not; text HTML with a name that could not be parsed is under uncheckedNames.
 	 *
 	 * @param array<int, array<int, array<string, mixed>>|null> $areas Element lists of the rendered page (header, page, footer) in render order.
-	 * @return array{ids: array<string, bool|null>, unchecked: array<int, string>, names: array<string, bool>, uncheckedNames: array<int, string>}
+	 * @param int                                               $page Page index.
+	 * @return array{page: array, ids: array<string, bool|array|null>, unchecked: array<int, string>, names: array<string, bool>, uncheckedNames: array<int, string>}
 	 */
-	private function label_ids( array $areas ): array {
+	private function label_ids( array $areas, int $page ): array {
 		$referenced = [];
 
 		foreach ( $areas as $elements ) {
@@ -1363,8 +1368,9 @@ final class Quality implements Module {
 		$unnamed   = [];
 
 		$unreadable_before = false;
+		$page_elements     = [];
 
-		foreach ( $areas as $elements ) {
+		foreach ( $areas as $area => $elements ) {
 			if ( null === $elements ) {
 				$unreadable_before = true;
 				continue;
@@ -1380,6 +1386,10 @@ final class Quality implements Module {
 				}
 			}
 
+			if ( $area === $page ) {
+				$page_elements = $by_id;
+			}
+
 			// The first element with an id is the one the browser resolves, and an element renders before the HTML in its text.
 			foreach ( $elements as $element ) {
 				$text    = $this->settings_of( $element )['text'] ?? null;
@@ -1389,9 +1399,14 @@ final class Quality implements Module {
 				$inline  = $this->inline_label_ids( $text );
 
 				// A label can also point directly into the element's text HTML.
-				$target  = $checked || ( $inline && [] !== array_intersect_key( $inline, $referenced ) );
-				$limited = $unreadable_before || ( $target && $this->conditional( $element, $by_id ) );
-				$labels += array_fill_keys( array_keys( $anchors ), $limited && true === $name ? null : $name );
+				$target     = $checked || ( $inline && [] !== array_intersect_key( $inline, $referenced ) );
+				$conditions = $target ? $this->conditional_ids( $element, $by_id ) : [];
+				$confirmed  = $conditions ? $conditions : true;
+				if ( $unreadable_before || ( $conditions && $area !== $page ) ) {
+					$confirmed = null;
+				}
+
+				$labels += array_fill_keys( array_keys( $anchors ), true === $name ? $confirmed : $name );
 
 				if ( null === $inline ) {
 					$unchecked[] = $text;
@@ -1402,7 +1417,7 @@ final class Quality implements Module {
 						}
 					}
 				} else {
-					$labels += $limited ? array_map( static fn( bool $inline_name ): ?bool => $inline_name ? null : false, $inline ) : $inline;
+					$labels += true === $confirmed ? $inline : array_map( static fn( bool $inline_name ) => $inline_name ? $confirmed : false, $inline );
 				}
 
 				$anchors = $this->inline_anchor_names( $text );
@@ -1416,6 +1431,7 @@ final class Quality implements Module {
 		}
 
 		return [
+			'page'           => $page_elements,
 			'ids'            => $labels,
 			'unchecked'      => $unchecked,
 			'names'          => $names,
@@ -1607,18 +1623,24 @@ final class Quality implements Module {
 	 *
 	 * An id that occurs anywhere in text HTML that could not be parsed is unknown (null).
 	 *
+	 * @param string               $id Link id.
 	 * @param array<string, mixed> $settings Element settings.
 	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
 	 * @return array<string, bool|null>
 	 */
-	private function labelledby_targets( array $settings, array $labels ): array {
+	private function labelledby_targets( string $id, array $settings, array $labels ): array {
 		$known     = $labels['ids'] ?? [];
 		$unchecked = $labels['unchecked'] ?? [];
 		$targets   = [];
 
 		foreach ( $this->labelledby_refs( $settings ) as $ref ) {
 			if ( array_key_exists( $ref, $known ) ) {
-				$targets += [ $ref => $known[ $ref ] ];
+				$name = $known[ $ref ];
+				if ( is_array( $name ) ) {
+					$conditions ??= $this->conditional_ids( $labels['page'][ $id ] ?? [], $labels['page'] );
+					$name = [] === array_diff_key( $name, $conditions ) ? true : null;
+				}
+				$targets += [ $ref => $name ];
 			} elseif ( [] !== array_filter( $unchecked, static fn( string $html ): bool => str_contains( html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), $ref ) ) ) {
 				$targets += [ $ref => null ];
 			}
@@ -1684,7 +1706,7 @@ final class Quality implements Module {
 
 			// A named child names the element, unless it shows only when its conditions match; otherwise one unchecked child leaves it unknown.
 			$child_named = $this->renders_name( $by_id[ (string) $child ], $by_id, $named );
-			$child_named = true === $child_named && $this->conditional( $by_id[ (string) $child ], [] ) ? null : $child_named;
+			$child_named = true === $child_named && $this->conditional_ids( $by_id[ (string) $child ], [] ) ? null : $child_named;
 			$result      = true === $child_named ? true : ( null === $child_named ? null : $result );
 		}
 
@@ -1700,23 +1722,26 @@ final class Quality implements Module {
 	 *
 	 * @param array<string, mixed>                $element Element row.
 	 * @param array<string, array<string, mixed>> $by_id   Elements by ID; empty to check the element alone.
-	 * @return bool
+	 * @return array<string, true>
 	 */
-	private function conditional( array $element, array $by_id ): bool {
+	private function conditional_ids( array $element, array $by_id ): array {
 		$seen = [];
+		$ids  = [];
 
-		while ( empty( $this->settings_of( $element )['_conditions'] ) ) {
+		while ( true ) {
+			if ( ! empty( $this->settings_of( $element )['_conditions'] ) ) {
+				$ids[ is_scalar( $element['id'] ?? null ) ? (string) $element['id'] : '' ] = true;
+			}
+
 			$parent = is_scalar( $element['parent'] ?? null ) ? (string) $element['parent'] : '';
 
 			if ( isset( $seen[ $parent ] ) || ! isset( $by_id[ $parent ] ) ) {
-				return false;
+				return $ids;
 			}
 
 			$seen[ $parent ] = true;
 			$element         = $by_id[ $parent ];
 		}
-
-		return true;
 	}
 
 	/**
@@ -1769,14 +1794,12 @@ final class Quality implements Module {
 	 * An aria-labelledby that points to an element on the page decides the name instead, so it names the link only when one of those elements renders a name.
 	 * Ids the page does not render are ignored, as the browser does.
 	 *
-	 * @param array<string, mixed> $settings Element settings.
-	 * @param array<string, mixed> $link     Link settings.
-	 * @param array<string, mixed> $labels   Label ids of the page, from label_ids().
+	 * @param array<string, mixed>     $settings Element settings.
+	 * @param array<string, mixed>     $link     Link settings.
+	 * @param array<string, bool|null> $targets  Label ids of the page, from label_ids().
 	 * @return bool
 	 */
-	private function has_link_name( array $settings, array $link, array $labels ): bool {
-		$targets = $this->labelledby_targets( $settings, $labels );
-
+	private function has_link_name( array $settings, array $link, array $targets ): bool {
 		if ( [] !== $targets ) {
 			return in_array( true, $targets, true );
 		}
