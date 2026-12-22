@@ -246,7 +246,7 @@ final class Quality implements Module {
 			$this->lint_fallback_content( $post_id, $area ),
 			$this->lint_page_settings( $post_id ),
 			$this->lint_seo_output( $post_id, $area ),
-			$this->lint_elements( $elements, $context, 'content' === $area ? $this->template_areas( $post_id, $elements ) : [] ),
+			$this->lint_elements( $elements, $context, $this->template_areas( $post_id, $elements ), $area ),
 			$this->skipped_checks( $context, $elements )
 		);
 		$errors   = $this->count_severity( $issues, 'error' );
@@ -737,9 +737,10 @@ final class Quality implements Module {
 	 * @param array<int, array<string, mixed>>      $elements  Elements of the page.
 	 * @param array<string, mixed>                  $context   Reference data.
 	 * @param array<string, array<int, array|null>> $templates Header and footer elements rendered around the page, from template_areas().
+	 * @param string                                $area      Area of the post.
 	 * @return array<int, array<string, mixed>>
 	 */
-	private function lint_elements( array $elements, array $context, array $templates ): array {
+	private function lint_elements( array $elements, array $context, array $templates, string $area ): array {
 		$ids    = array_flip( array_map( 'strval', array_filter( array_column( $elements, 'id' ), 'is_scalar' ) ) );
 		$issues = [];
 
@@ -765,7 +766,7 @@ final class Quality implements Module {
 				$this->lint_mobile_padding( $id, $name, $settings, $context['breakpoints'] ),
 				$this->lint_link_name( $id, $name, $settings, $labels ),
 				$this->lint_placeholder_link( $id, $name, $settings ),
-				$this->lint_dangling_fragment( $id, $name, $settings, $labels ),
+				'content' === $area ? $this->lint_dangling_fragment( $id, $name, $settings, $labels ) : [],
 				$this->lint_logo_text( $id, $name, $settings )
 			);
 		}
