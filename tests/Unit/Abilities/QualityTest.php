@@ -1265,6 +1265,31 @@ final class QualityTest extends TestCase {
 	}
 
 	/**
+	 * A template cannot see the page body that may contain #pricing (#675).
+	 *
+	 * @testWith ["header"]
+	 *           ["footer"]
+	 * @param string $area Template type.
+	 * @return void
+	 */
+	public function test_template_link_to_a_page_fragment_is_not_a_warning( string $area ): void {
+		bricks_mcp_test_add_post(
+			[ 'ID' => 7, 'post_type' => 'bricks_template' ],
+			[ '_bricks_template_type' => $area ]
+		);
+		$this->fake_elements(
+			[
+				$this->element( 'btn001', 'button', [ 'text' => 'Pricing', 'link' => [ 'type' => 'external', 'url' => '#pricing' ] ] ),
+			]
+		);
+
+		$report = $this->diagnose();
+
+		$this->assertSame( $area, $report['area'] );
+		$this->assertArrayNotHasKey( 'dangling_fragment', $this->ids_by_type( $report ) );
+	}
+
+	/**
 	 * A button to #brxe-sec001 on a page without that element was reported clean (#662).
 	 *
 	 * @return void
@@ -1303,7 +1328,7 @@ final class QualityTest extends TestCase {
 
 		$this->assertSame( 'warnings', $report['status'] );
 		$this->assertSame( [ 'dangling_fragment' => [ 'btn003', 'btn012', 'txt011', 'icon10', 'img010' ] ], $this->ids_by_type( $report ) );
-		$this->assertStringContainsString( 'links to "#brxe-sec001", but no element on this page has the id "brxe-sec001"', $report['issues'][0]['message'] );
+		$this->assertSame( 'Element btn003 (button) links to "#brxe-sec001", but no element on this page has the id "brxe-sec001", so the link scrolls nowhere. Ignore this when the target is in the header or footer template.', $report['issues'][0]['message'] );
 		$this->assertStringContainsString( 'bricks/update-element for btn003 and set link.url', $report['issues'][0]['fix'] );
 		// A target with _cssId pricing renders id="pricing", so the hint must name the "#" a bare _cssId lacks (#672).
 		$this->assertStringContainsString( 'set link.url to "#" plus the _cssId of the target element when it has one, for example "#pricing", else to "#brxe-" plus its element id.', $report['issues'][0]['fix'] );
